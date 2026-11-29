@@ -248,6 +248,7 @@ async def test_concurrent_requests_share_single_background_step_loop(monkeypatch
 
 
 def test_chat_completions_stop_string_and_cli_serve_options(monkeypatch):
+    import typer
     from typer.testing import CliRunner
 
     from mini_infer.cli import app
@@ -307,21 +308,18 @@ def test_chat_completions_stop_string_and_cli_serve_options(monkeypatch):
     assert events[-1]["choices"][0]["finish_reason"] == "stop"
     assert server.engine._seq.status.value == "FINISHED"
 
-    import re
-
     runner = CliRunner()
-    help_res = runner.invoke(
-        app,
-        ["serve", "--help"],
-        env={"COLUMNS": "200", "NO_COLOR": "1", "TERM": "dumb"},
-    )
+    help_res = runner.invoke(app, ["serve", "--help"])
     assert help_res.exit_code == 0
-    plain_help = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", help_res.output)
+
+    serve_cmd = typer.main.get_command(app).commands["serve"]
+    registered_flags = {opt for p in serve_cmd.params for opt in (p.opts + p.secondary_opts)}
     for flag in (
         "--draft-model",
         "--speculative-k",
         "--max-batch-size",
         "--chunked-prefill-size",
+        "--prefix-caching",
         "--no-prefix-caching",
     ):
-        assert flag in plain_help
+        assert flag in registered_flags
