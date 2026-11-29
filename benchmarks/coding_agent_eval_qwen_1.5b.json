@@ -7,11 +7,11 @@
   "http_protocol": {
     "tool_call_issued": true,
     "tool_followup_ok": true,
-    "tool_round1_sec": 5.051,
+    "tool_round1_sec": 4.455,
     "fim_http_ok": true,
     "fim_valid_ast": true,
     "fim_text": "\n     return n * n\n    ",
-    "fim_sec": 1.467
+    "fim_sec": 1.301
   },
   "coding_tasks_passed": "0/3",
   "coding_tasks": [
@@ -21,16 +21,16 @@
       "steps": 2,
       "tool_calls_made": 1,
       "hit_max_steps": false,
-      "elapsed_sec": 16.92,
+      "elapsed_sec": 17.96,
       "trace": [
         {
           "tool": "edit_file",
           "args": {
             "path": "ops.py",
             "search": "clamp",
-            "replace": "def clamp(x: int, lo: int, hi: int) -> int: return max(lo, min(hi, x))"
+            "replace": "def clamp(x: int, lo: int, hi: int) -> int: ..."
           },
-          "obs_head": "Updated ops.py (144 bytes)."
+          "obs_head": "Updated ops.py (121 bytes)."
         }
       ],
       "pytest_tail": [
@@ -43,20 +43,20 @@
       "steps": 2,
       "tool_calls_made": 1,
       "hit_max_steps": false,
-      "elapsed_sec": 18.5,
+      "elapsed_sec": 19.79,
       "trace": [
         {
           "tool": "edit_file",
           "args": {
             "path": "counter.py",
-            "search": "def reset(self) -> None: ...",
-            "replace": "def reset(self) -> None: self.count = 0"
+            "search": "def reset(self) -> None: ...\n",
+            "replace": "def reset(self) -> None: ...\n    self.count = 0\n"
           },
           "obs_head": "Error: search block not found in counter.py. Call read_file on 'counter.py' to inspect exact lines first."
         }
       ],
       "pytest_tail": [
-        "1 failed in 0.15s"
+        "1 failed in 0.13s"
       ]
     },
     {
@@ -65,7 +65,7 @@
       "steps": 2,
       "tool_calls_made": 1,
       "hit_max_steps": false,
-      "elapsed_sec": 16.66,
+      "elapsed_sec": 18.12,
       "trace": [
         {
           "tool": "edit_file",
@@ -78,7 +78,7 @@
         }
       ],
       "pytest_tail": [
-        "1 failed in 0.09s"
+        "1 failed in 0.12s"
       ]
     }
   ]

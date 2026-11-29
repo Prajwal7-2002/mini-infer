@@ -150,3 +150,24 @@ def test_cli_code_command_registered():
     for flag in ("--model", "--path", "--max-steps", "--kv-cache-dtype", "--yes"):
         assert flag in registered_flags
         assert flag in plain
+
+
+def test_agent_corrects_a_call_to_an_unknown_tool(tmp_path: Path):
+    # Qwen2.5-Coder-1.5B called the workspace test function as if it were a tool
+    target = tmp_path / "calc.py"
+    target.write_text("def mul(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8")
+    turns = [
+        '```json\n{"name": "test_mul", "arguments": {"a": 2, "b": 3}}\n```',
+        '<tool_call>\n{"name": "edit_file", "arguments": {"path": "calc.py", '
+        '"search": "return a + b", "replace": "return a * b"}}\n</tool_call>',
+        "Fixed mul.",
+    ]
+    tok = _ScriptedTok(turns)
+    agent = CodingAgent(
+        engine=_ScriptedEngine(tok), tokenizer=tok, workspace=tmp_path, auto_approve=True
+    )
+    result = agent.run_task("Fix mul in calc.py")
+    assert result.tool_calls_made == 1 and result.steps == 3
+    assert "return a * b" in target.read_text(encoding="utf-8")
+    feedback = [m["content"] for m in agent.messages if m["role"] == "user"][-1]
+    assert "'test_mul' is not a tool" in feedback and "read_file" in feedback

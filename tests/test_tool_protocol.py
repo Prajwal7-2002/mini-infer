@@ -102,3 +102,49 @@ def test_validate_agent_request_options_fails_loudly():
         validate_agent_request_options(
             tools, {"type": "function", "function": {"name": "missing_fn"}}, None
         )
+
+
+def test_fenced_json_tool_call_is_accepted_for_offered_tools():
+    # Qwen2.5-Coder-1.5B answers tool requests with a ```json block, not <tool_call> tags
+    from mini_infer.tool_protocol import tool_names
+
+    tools = [{"type": "function", "function": {"name": "get_line_count", "parameters": {}}}]
+    text = '```json\n{\n  "name": "get_line_count",\n  "arguments": {\n    "path": "app.py"\n  }\n}\n```'
+    content, calls = parse_tool_calls(text, tool_names(tools))
+    assert content is None
+    assert calls[0]["function"]["name"] == "get_line_count"
+    assert json.loads(calls[0]["function"]["arguments"]) == {"path": "app.py"}
+
+    bare = '{"name": "get_line_count", "arguments": {"path": "a.py"}}'
+    assert parse_tool_calls(bare, {"get_line_count"})[1][0]["function"]["name"] == "get_line_count"
+
+
+def test_json_naming_an_unoffered_tool_stays_text():
+    text = '```json\n{"name": "delete_everything", "arguments": {}}\n```'
+    content, calls = parse_tool_calls(text, {"get_line_count"})
+    assert calls == [] and content == text
+    # without allowed names the fallback is off (old behaviour)
+    ok = '```json\n{"name": "get_line_count", "arguments": {}}\n```'
+    assert parse_tool_calls(ok) == (ok, [])
+
+
+def test_ordinary_json_answer_is_not_a_tool_call():
+    text = 'Here is the config:\n```json\n{"name": "my-app", "version": "1.0"}\n```'
+    assert parse_tool_calls(text, {"get_line_count"}) == (text, [])
+
+
+def test_unknown_tool_name():
+    from mini_infer.tool_protocol import unknown_tool_name
+
+    allowed = {"read_file", "edit_file"}
+    assert (
+        unknown_tool_name('```json\n{"name": "test_clamp", "arguments": {}}\n```', allowed)
+        == "test_clamp"
+    )
+    assert (
+        unknown_tool_name('<tool_call>{"name": "nope", "arguments": {}}</tool_call>', allowed)
+        == "nope"
+    )
+    assert unknown_tool_name('{"name": "read_file", "arguments": {"path": "a"}}', allowed) is None
+    assert unknown_tool_name('```json\n{"name": "my-app", "version": "1"}\n```', allowed) is None
+    assert unknown_tool_name("plain answer", allowed) is None

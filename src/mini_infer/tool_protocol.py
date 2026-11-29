@@ -8,6 +8,7 @@ import uuid
 from typing import Any
 
 _TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
 HERMES_SYSTEM_HEADER = (
     "\n\n# Tools\n\n"
@@ -164,13 +165,96 @@ def format_qwen_agent_chat(
     return "".join(chunks)
 
 
-def parse_tool_calls(text: str) -> tuple[str | None, list[dict[str, Any]]]:
-    """Extract valid Hermes `<tool_call>...</tool_call>` JSON invocations from model output.
+def tool_names(tools: list[dict[str, Any]] | None) -> set[str]:
+    """Function names from OpenAI-style tool schemas."""
+    names: set[str] = set()
+    for tool in tools or []:
+        fn = tool.get("function") if isinstance(tool, dict) else None
+        if isinstance(fn, dict) and isinstance(fn.get("name"), str):
+            names.add(fn["name"])
+    return names
 
-    Malformed blocks are left in assistant text cleanly so callers receive visible output
-    rather than crashing on small-model formatting glitches.
+
+def _make_call(obj: dict[str, Any]) -> dict[str, Any]:
+    raw_args = obj.get("arguments", {})
+    if isinstance(raw_args, str):
+        args_str = raw_args
+    else:
+        args_str = json.dumps(raw_args if raw_args is not None else {}, ensure_ascii=False)
+    return {
+        "id": f"call_{uuid.uuid4().hex[:8]}",
+        "type": "function",
+        "function": {"name": obj["name"], "arguments": args_str},
+    }
+
+
+def _parse_json_fallback(
+    text: str, allowed_names: set[str]
+) -> tuple[str | None, list[dict[str, Any]]]:
+    """Tool calls written as fenced or bare JSON instead of `<tool_call>` tags.
+
+    Some models (e.g. Qwen2.5-Coder-1.5B) emit ```json {"name": ..., "arguments": ...}```.
+    Accepted only when "name" is one of the offered tools, so ordinary JSON in an answer is
+    not mistaken for a call.
+    """
+    calls: list[dict[str, Any]] = []
+    kept = text
+    candidates = [(m.group(0), m.group(1)) for m in _FENCED_JSON_RE.finditer(text)]
+    stripped = text.strip()
+    if not candidates and stripped.startswith("{") and stripped.endswith("}"):
+        candidates = [(stripped, stripped)]
+    for whole, inner in candidates:
+        try:
+            obj = json.loads(inner)
+        except json.JSONDecodeError:
+            continue
+        if (
+            isinstance(obj, dict)
+            and obj.get("name") in allowed_names
+            and isinstance(obj.get("arguments", {}), dict | str)
+        ):
+            calls.append(_make_call(obj))
+            kept = kept.replace(whole, "", 1)
+    if not calls:
+        return text, []
+    return kept.strip() or None, calls
+
+
+def unknown_tool_name(text: str, allowed_names: set[str]) -> str | None:
+    """Name of a tool call in ``text`` that targets a tool that was not offered, else None.
+
+    Small models sometimes call a workspace function (e.g. ``test_clamp``) as if it were a
+    tool. The agent uses this to tell the model which tools exist instead of stopping.
+    """
+    blocks = [m.group(1) for m in _TOOL_CALL_RE.finditer(text)]
+    blocks += [m.group(1) for m in _FENCED_JSON_RE.finditer(text)]
+    stripped = text.strip()
+    if not blocks and stripped.startswith("{") and stripped.endswith("}"):
+        blocks = [stripped]
+    for raw in blocks:
+        try:
+            obj = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        name = obj.get("name") if isinstance(obj, dict) else None
+        if isinstance(name, str) and name and name not in allowed_names and "arguments" in obj:
+            return name
+    return None
+
+
+def parse_tool_calls(
+    text: str, allowed_names: set[str] | None = None
+) -> tuple[str | None, list[dict[str, Any]]]:
+    """Extract tool calls from model output.
+
+    Hermes `<tool_call>...</tool_call>` blocks are parsed first. If there are none and
+    ``allowed_names`` is given, JSON objects naming one of those tools are accepted too
+    (fenced in ``` or bare). Malformed blocks are left in assistant text so callers receive
+    visible output rather than crashing on small-model formatting glitches.
     """
     if "<tool_call>" not in text:
+        if allowed_names:
+            return _parse_json_fallback(text, allowed_names)
         return text, []
 
     parsed_calls: list[dict[str, Any]] = []
@@ -192,19 +276,7 @@ def parse_tool_calls(text: str) -> tuple[str | None, list[dict[str, Any]]]:
             kept_parts.append(match.group(0))
             continue
 
-        raw_args = obj.get("arguments", {})
-        if isinstance(raw_args, str):
-            args_str = raw_args
-        else:
-            args_str = json.dumps(raw_args if raw_args is not None else {}, ensure_ascii=False)
-
-        parsed_calls.append(
-            {
-                "id": f"call_{uuid.uuid4().hex[:8]}",
-                "type": "function",
-                "function": {"name": obj["name"], "arguments": args_str},
-            }
-        )
+        parsed_calls.append(_make_call(obj))
 
     kept_parts.append(text[cursor:])
     if not parsed_calls:

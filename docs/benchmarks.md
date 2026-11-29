@@ -32,13 +32,17 @@ Earlier doc revisions reported pre-v0.2.8 numbers (`31.4x` / `<15 ms`) recorded 
 
 ## 3. Coding Agent & OpenAI Tool Protocol Eval
 
-Measured via `scripts/eval_coding_agent.py` on **NVIDIA GeForce RTX 3050 6GB Laptop GPU** (`Qwen/Qwen2.5-1.5B-Instruct`, `bfloat16`, `--kv-cache-dtype int8`, `512` KV blocks, `3,243.8 MB` peak VRAM):
+Measured via `scripts/eval_coding_agent.py` (2026-11-29) on an **NVIDIA GeForce RTX 3050 6GB Laptop GPU** on AC
+power (`bfloat16`, `--kv-cache-dtype int8`, `512` KV blocks, max 6 agent steps). One run per model:
+[`coding_agent_eval_qwen_1.5b.json`](https://github.com/Prajwal7-2002/mini-infer/blob/main/benchmarks/coding_agent_eval_qwen_1.5b.json),
+[`coding_agent_eval_qwen_coder1.5b.json`](https://github.com/Prajwal7-2002/mini-infer/blob/main/benchmarks/coding_agent_eval_qwen_coder1.5b.json).
 
-| Check | Outcome | Measured Timing / Details |
-| :--- | :---: | :--- |
-| **OpenAI `tools` + `role="tool"` (`/v1/chat/completions`)** | **Pass** | `tool_call_issued: true`, `tool_followup_ok: true` (`5.051 s`) |
-| **FIM autocomplete (`/v1/completions` + `suffix`)** | **Pass** | `fim_http_ok: true`, `fim_valid_ast: true` (`1.467 s`) |
-| **Autonomous 3-task `pytest` bugfixes (`CodingAgent`)** | **0 / 3** | General non-Coder `1.5B` failed to read files before calling `edit_file` (`benchmarks/coding_agent_eval_qwen1.5b.json`) |
+| Check | `Qwen2.5-1.5B-Instruct` | `Qwen2.5-Coder-1.5B-Instruct` |
+| :--- | :--- | :--- |
+| **OpenAI `tools` call (`/v1/chat/completions`)** | Pass (4.455 s) | Pass (6.453 s; written as a ```` ```json ```` block, accepted since this change) |
+| **Tool result follow-up (`role="tool"`)** | Pass | Fail |
+| **FIM autocomplete (`/v1/completions` + `suffix`)** | Pass, valid Python (1.301 s) | Pass, valid Python (4.777 s) |
+| **Autonomous 3-task `pytest` bugfixes (`CodingAgent`)** | **0 / 3**: edits without reading the file; `search` strings do not exist | **0 / 3**: reads the file first, then re-reads until the step limit; never edits |
 
 ---
 

@@ -15,6 +15,7 @@ from mini_infer.models.sampler import SamplingParams
 from mini_infer.tool_protocol import (
     format_qwen_agent_chat,
     parse_tool_calls,
+    tool_names,
     validate_agent_request_options,
 )
 
@@ -405,7 +406,7 @@ async def chat_completions(request: ChatCompletionRequest):
         tool_calls: list[dict[str, Any]] = []
         msg_content: str | None = output_text
         if tools_enabled:
-            msg_content, tool_calls = parse_tool_calls(output_text)
+            msg_content, tool_calls = parse_tool_calls(output_text, tool_names(request.tools))
 
         if tool_calls:
             finish_reason = "tool_calls"
@@ -503,7 +504,9 @@ async def chat_completions(request: ChatCompletionRequest):
 
             emitted_tool_calls: list[dict[str, Any]] = []
             if tools_enabled and final_decoded:
-                parsed_content, emitted_tool_calls = parse_tool_calls(final_decoded)
+                parsed_content, emitted_tool_calls = parse_tool_calls(
+                    final_decoded, tool_names(request.tools)
+                )
                 if emitted_tool_calls:
                     if parsed_content and len(parsed_content) > len(emitted_text):
                         tail_prose = parsed_content[len(emitted_text) :]

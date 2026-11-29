@@ -10,7 +10,12 @@ from typing import Any
 
 from mini_infer.coding_tools import CODING_TOOLS, WorkspaceToolRunner
 from mini_infer.repomap import build_repo_map
-from mini_infer.tool_protocol import format_qwen_agent_chat, parse_tool_calls
+from mini_infer.tool_protocol import (
+    format_qwen_agent_chat,
+    parse_tool_calls,
+    tool_names,
+    unknown_tool_name,
+)
 
 
 @dataclass
@@ -121,8 +126,26 @@ class CodingAgent:
         for step_num in range(1, self.max_steps + 1):
             prompt = format_qwen_agent_chat(self.messages, tools=CODING_TOOLS)
             raw_output = self._generate_once(prompt, stream_cb=stream_cb)
-            text_content, tool_calls = parse_tool_calls(raw_output)
+            names = tool_names(CODING_TOOLS)
+            text_content, tool_calls = parse_tool_calls(raw_output, names)
             last_text = text_content or raw_output
+
+            bad_name = None if tool_calls else unknown_tool_name(raw_output, names)
+            if bad_name and step_num < self.max_steps:
+                # Called something that is not a tool (often a function from the workspace):
+                # say which tools exist and let it try again instead of ending the task.
+                self.messages.append({"role": "assistant", "content": raw_output})
+                self.messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"'{bad_name}' is not a tool. Available tools: "
+                            f"{', '.join(sorted(names))}. Call one of them; to inspect code "
+                            "first, use read_file."
+                        ),
+                    }
+                )
+                continue
 
             if not tool_calls:
                 self.messages.append({"role": "assistant", "content": last_text})

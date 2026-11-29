@@ -89,3 +89,25 @@ matched the Hugging Face reference for 0/40 tokens and ignored the system prompt
   (`qwen2.5-1.5b`).
 - `/health` now reports `version` and `model` (servebench showed the version as unknown).
 - Tests: `tests/test_server_endpoints.py` (fails on the old code). 51 tests.
+
+## 2026-11-29: Coding agent with Qwen2.5-Coder-1.5B; tool-call parsing fixes; plain README wording
+
+- Measured `scripts/eval_coding_agent.py` (3 temp-repo pytest tasks, max 6 steps, RTX 3050 6 GB laptop,
+  AC power, int8 KV cache, 512 blocks) with `Qwen2.5-Coder-1.5B-Instruct`: **0/3**, and **0 tool calls**:
+  the model wrote correct calls inside ```json fences, which the Hermes-only parser dropped.
+- Fix 1: `parse_tool_calls(text, allowed_names)` also accepts fenced or bare JSON calls, but only when
+  `name` is an offered tool (ordinary JSON answers stay text). After it, the HTTP tool-call check passes
+  for the Coder model; tasks still 0/3 with 0 tool calls: it called `test_clamp` (the workspace's test
+  function) as a tool.
+- Fix 2: the agent answers a call to an unknown tool with the list of real tools and continues
+  (`unknown_tool_name`), instead of ending after one step.
+- Re-measured both models with both fixes: still **0/3** each. Coder 1.5B now makes 3-5 tool calls per
+  task and reads the file first, but re-reads until the step limit and never edits (once it passed the
+  tool's JSON schema as arguments). General 1.5B unchanged: edits with non-existent search strings.
+  Result files: `benchmarks/coding_agent_eval_qwen_coder1.5b.json`, `benchmarks/coding_agent_eval_qwen_1.5b.json`.
+- README: removed decorative and unsourced wording ("100%", "zero ...", "$10,000 enterprise GPUs",
+  "democratizes", "zero cold start" for a free HF Space that sleeps, "Flagship #1"); INT8 perplexity
+  claim now cites quantbench's measurement.
+- Tests: fenced/bare JSON calls, unoffered tool names stay text, ordinary JSON stays text, unknown-tool
+  feedback loop. 108 tests.
+
