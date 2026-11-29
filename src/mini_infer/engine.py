@@ -10,6 +10,7 @@ from mini_infer.scheduler.continuous import (
     Sequence,
     SequenceStatus,
 )
+from mini_infer.speculative.verifier import speculative_step_cached
 
 
 class InferenceEngine:
@@ -26,6 +27,8 @@ class InferenceEngine:
         enable_prefix_caching: bool = True,
         device: torch.device | None = None,
         kv_cache_dtype: str = "auto",
+        draft_model: Qwen2ForCausalLM | None = None,
+        speculative_k: int = 3,
     ):
         if device is None:
             device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -36,6 +39,9 @@ class InferenceEngine:
         self.chunked_prefill_size = chunked_prefill_size
         self.enable_prefix_caching = enable_prefix_caching
         self.kv_cache_dtype = kv_cache_dtype
+        self.draft_model = draft_model
+        self.speculative_k = max(1, speculative_k)
+        self._spec_caches: dict[str, tuple[list | None, list | None]] = {}
 
         # 1. Paged KV memory pool
         self.block_pool = BlockPool(
@@ -96,9 +102,54 @@ class InferenceEngine:
             stop_token_ids=stop_token_ids,
             request_id=request_id,
             sampling_params=sampling_params,
+            block_size=self.block_size,
         )
         self.scheduler.add_sequence(seq)
         return seq
+
+    def _step_speculative(
+        self, prefill_seqs: list[Sequence], decode_seqs: list[Sequence]
+    ) -> list[tuple[Sequence, int]]:
+        """Run KV-cached speculative decoding steps for active sequences."""
+        assert self.draft_model is not None
+        step_outputs: list[tuple[Sequence, int]] = []
+        active = [s for s in prefill_seqs + decode_seqs if s.status != SequenceStatus.FINISHED]
+
+        for seq in active:
+            if seq.max_tokens <= 0:
+                seq.status = SequenceStatus.FINISHED
+                self._spec_caches.pop(seq.request_id, None)
+                continue
+            seq.prompt_tokens_processed = seq.num_prompt_tokens
+            prefix = seq.prompt_token_ids + seq.output_token_ids
+            prefix_ids = torch.tensor([prefix], dtype=torch.long, device=self.device)
+            target_kv, draft_kv = self._spec_caches.get(seq.request_id, (None, None))
+            remaining = max(1, seq.max_tokens - seq.num_output_tokens)
+            k_draft = min(self.speculative_k, remaining)
+
+            accepted, _num_acc, new_target_kv, new_draft_kv = speculative_step_cached(
+                target_model=self.model,
+                draft_model=self.draft_model,
+                prefix_ids=prefix_ids,
+                target_kv=target_kv,
+                draft_kv=draft_kv,
+                k_draft=k_draft,
+                temperature=seq.temperature,
+                generator=seq.get_generator(self.device),
+            )
+
+            for tok in accepted[:remaining]:
+                seq.append_token(tok)
+                step_outputs.append((seq, tok))
+                if seq.status == SequenceStatus.FINISHED:
+                    break
+
+            if seq.status == SequenceStatus.FINISHED:
+                self._spec_caches.pop(seq.request_id, None)
+            else:
+                self._spec_caches[seq.request_id] = (new_target_kv, new_draft_kv)
+
+        return step_outputs
 
     def step(self) -> list[tuple[Sequence, int]]:
         """Execute a single continuous batching iteration step.
@@ -107,6 +158,8 @@ class InferenceEngine:
             List of (sequence, newly_generated_token_id) for each active request in this step.
         """
         prefill_seqs, decode_seqs = self.scheduler.schedule()
+        if self.draft_model is not None:
+            return self._step_speculative(prefill_seqs, decode_seqs)
         step_outputs: list[tuple[Sequence, int]] = []
 
         # 1. Handle Chunked Prefill Sequences
@@ -139,6 +192,32 @@ class InferenceEngine:
             # Next slice of prompt tokens to process
             chunk_start = seq.prompt_tokens_processed
             chunk_tokens = input_tokens[chunk_start : chunk_start + self.chunked_prefill_size]
+
+            # Ensure enough physical blocks exist before allocating chunk slots so a
+            # failed allocation never leaves partially allocated blocks attached.
+            slots_left = (
+                self.block_size - (seq.block_table.num_tokens % self.block_size)
+            ) % self.block_size
+            extra_tokens = max(0, len(chunk_tokens) - slots_left)
+            new_blocks_needed = (extra_tokens + self.block_size - 1) // self.block_size
+            if new_blocks_needed > 0 and not self.block_pool.ensure_free(new_blocks_needed):
+                while (
+                    not self.block_pool.ensure_free(new_blocks_needed)
+                    and len(self.scheduler.running) > 1
+                ):
+                    victim = self.scheduler.running[-1]
+                    if victim is seq:
+                        break
+                    self.scheduler.preempt(victim)
+                    if victim in decode_seqs:
+                        decode_seqs.remove(victim)
+                    if victim in prefill_seqs:
+                        prefill_seqs.remove(victim)
+                if not self.block_pool.ensure_free(new_blocks_needed):
+                    raise MemoryError(
+                        f"Paged KV-Cache pool exhausted: need {new_blocks_needed} block(s) for prefill, "
+                        f"free={self.block_pool.num_free}."
+                    )
 
             # Allocate block slots for chunk tokens
             for _ in chunk_tokens:
@@ -174,6 +253,7 @@ class InferenceEngine:
                     top_p=seq.top_p,
                     top_k=seq.sampling_params.top_k,
                     min_p=seq.sampling_params.min_p,
+                    generator=seq.get_generator(self.device),
                 ).item()
 
                 seq.append_token(next_token)
@@ -193,7 +273,14 @@ class InferenceEngine:
         active_decodes = [s for s in decode_seqs if s.status != SequenceStatus.FINISHED]
         if active_decodes:
             # Memory pressure protection: preempt newest running sequence if free blocks exhausted
-            while not self.block_pool.ensure_free(len(active_decodes)) and len(active_decodes) > 1:
+            def _decode_blocks_needed(seqs: list[Sequence]) -> int:
+                return sum(1 for s in seqs if s.block_table.num_tokens % self.block_size == 0)
+
+            while (
+                _decode_blocks_needed(active_decodes) > 0
+                and not self.block_pool.ensure_free(_decode_blocks_needed(active_decodes))
+                and len(active_decodes) > 1
+            ):
                 preempted = active_decodes.pop()
                 self.scheduler.preempt(preempted)
 
@@ -234,6 +321,7 @@ class InferenceEngine:
                             top_p=seq.top_p,
                             top_k=seq.sampling_params.top_k,
                             min_p=seq.sampling_params.min_p,
+                            generator=seq.get_generator(self.device),
                         ).item()
                         seq.append_token(next_tok)
                         step_outputs.append((seq, next_tok))

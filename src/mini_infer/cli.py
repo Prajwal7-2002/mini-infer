@@ -14,10 +14,30 @@ def serve(
     model: str = typer.Option(
         "Qwen/Qwen2.5-0.5B-Instruct", "--model", "-m", help="Model path or HuggingFace repo ID"
     ),
+    draft_model: str | None = typer.Option(
+        None,
+        "--draft-model",
+        "-d",
+        help="Optional draft model path or HuggingFace repo ID for speculative decoding",
+    ),
+    speculative_k: int = typer.Option(
+        3, "--speculative-k", help="Number of draft tokens proposed per speculative step"
+    ),
     host: str = typer.Option("127.0.0.1", "--host", "-h", help="Host address to bind to"),
     port: int = typer.Option(8000, "--port", "-p", help="Port to listen on"),
     num_blocks: int = typer.Option(1024, "--num-blocks", help="Number of physical Paged KV blocks"),
     block_size: int = typer.Option(16, "--block-size", help="Tokens per physical block"),
+    max_batch_size: int = typer.Option(
+        8, "--max-batch-size", help="Maximum concurrent sequences in a continuous batch"
+    ),
+    chunked_prefill_size: int = typer.Option(
+        512, "--chunked-prefill-size", help="Maximum prompt tokens processed per prefill chunk"
+    ),
+    prefix_caching: bool = typer.Option(
+        True,
+        "--prefix-caching/--no-prefix-caching",
+        help="Enable or disable hash-based prefix caching",
+    ),
     device: str = typer.Option("auto", "--device", help="Device (cuda/cpu/auto)"),
     kv_cache_dtype: str = typer.Option(
         "auto",
@@ -84,6 +104,13 @@ def serve(
         model, device=selected_device, quant_scheme=quant, group_size=group_size
     )
 
+    draft_instance = None
+    if draft_model is not None:
+        console.print(f"Loading draft model weights ({draft_model})...")
+        draft_instance, _ = load_model_from_safetensors(
+            draft_model, device=selected_device, quant_scheme=quant, group_size=group_size
+        )
+
     # Initialize inference engine
     console.print(
         f"Initializing Paged KV-Cache ({num_blocks} blocks of size {block_size}, dtype={kv_cache_dtype})..."
@@ -93,8 +120,13 @@ def serve(
         config=config,
         num_blocks=num_blocks,
         block_size=block_size,
+        max_batch_size=max_batch_size,
+        chunked_prefill_size=chunked_prefill_size,
+        enable_prefix_caching=prefix_caching,
         device=torch.device(selected_device),
         kv_cache_dtype=kv_cache_dtype,
+        draft_model=draft_instance,
+        speculative_k=speculative_k,
     )
 
     console.print(

@@ -149,3 +149,23 @@ def test_engine_mixed_sampling_batch():
     assert seq_s.status == SequenceStatus.FINISHED
     assert len(seq_g.output_token_ids) == 3
     assert len(seq_s.output_token_ids) == 3
+
+
+def test_sampling_params_seed_reproducible_stochastic():
+    e1 = create_toy_engine()
+    e2 = create_toy_engine()
+    s1 = e1.add_request(
+        prompt_token_ids=[1, 2, 3],
+        sampling_params=SamplingParams(max_tokens=5, temperature=0.8, seed=123),
+    )
+    s2 = e2.add_request(
+        prompt_token_ids=[1, 2, 3],
+        sampling_params=SamplingParams(max_tokens=5, temperature=0.8, seed=123),
+    )
+
+    while e1.scheduler.has_unfinished_sequences():
+        e1.step()
+    while e2.scheduler.has_unfinished_sequences():
+        e2.step()
+
+    assert s1.output_token_ids == s2.output_token_ids

@@ -136,6 +136,8 @@ class Qwen2Attention(nn.Module):
         block_tables: list[list[int]] | None = None,
         context_lens: list[int] | None = None,
         slot_mapping: list[tuple[int, int]] | None = None,
+        gather_plan: tuple | None = None,
+        slot_plan: tuple | None = None,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
         batch_size, seq_len, _ = hidden_states.shape
 
@@ -157,21 +159,19 @@ class Qwen2Attention(nn.Module):
         query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
 
         if block_pool is not None and block_tables is not None and context_lens is not None:
-            # 1. Write newly computed KV token states into allocated block slots
+            # 1. Write newly computed KV token states into allocated block slots in one batched scatter
             if slot_mapping is not None:
-                for b_idx in range(batch_size):
-                    block_id, slot_offset = slot_mapping[b_idx]
-                    block_pool.write_slot(
-                        self.layer_idx,
-                        block_id,
-                        slot_offset,
-                        key_states[b_idx, :, -1, :],
-                        value_states[b_idx, :, -1, :],
-                    )
+                block_pool.write_batched_slots(
+                    self.layer_idx,
+                    slot_mapping,
+                    key_states[:, :, -1, :],
+                    value_states[:, :, -1, :],
+                    slot_plan=slot_plan,
+                )
 
-            # 2. Gather full paged KV history across all active sequences
+            # 2. Gather full paged KV history across all active sequences in one vectorized lookup
             key_states, value_states, attention_mask = block_pool.gather_batched_paged_kv(
-                self.layer_idx, block_tables, context_lens
+                self.layer_idx, block_tables, context_lens, plan=gather_plan
             )
             new_kv_cache = None
         else:
@@ -231,6 +231,8 @@ class Qwen2DecoderLayer(nn.Module):
         block_tables: list[list[int]] | None = None,
         context_lens: list[int] | None = None,
         slot_mapping: list[tuple[int, int]] | None = None,
+        gather_plan: tuple | None = None,
+        slot_plan: tuple | None = None,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
         residual = hidden_states
         hidden_states = self.input_layernorm(hidden_states)
@@ -243,6 +245,8 @@ class Qwen2DecoderLayer(nn.Module):
             block_tables=block_tables,
             context_lens=context_lens,
             slot_mapping=slot_mapping,
+            gather_plan=gather_plan,
+            slot_plan=slot_plan,
         )
         hidden_states = residual + hidden_states
 
@@ -303,6 +307,13 @@ class Qwen2Model(nn.Module):
             )
             attention_mask = mask[None, None, :, :]
 
+        gather_plan = None
+        slot_plan = None
+        if block_pool is not None and block_tables is not None and context_lens is not None:
+            gather_plan = block_pool.prepare_batched_gather_plan(block_tables, context_lens)
+            if slot_mapping is not None:
+                slot_plan = block_pool.prepare_batched_slot_plan(slot_mapping)
+
         new_past_key_values = [] if past_key_values is not None or block_pool is None else None
         for i, layer in enumerate(self.layers):
             layer_cache = past_key_values[i] if past_key_values is not None else None
@@ -315,6 +326,8 @@ class Qwen2Model(nn.Module):
                 block_tables=block_tables,
                 context_lens=context_lens,
                 slot_mapping=slot_mapping,
+                gather_plan=gather_plan,
+                slot_plan=slot_plan,
             )
             if new_past_key_values is not None:
                 new_past_key_values.append(new_cache)

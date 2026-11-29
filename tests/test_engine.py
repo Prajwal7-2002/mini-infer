@@ -126,3 +126,131 @@ def test_engine_int8_kv_cache():
 
     assert seq.status == SequenceStatus.FINISHED
     assert len(seq.output_token_ids) == 3
+
+
+def test_engine_speculative_decoding_matches_target_and_respects_max_tokens():
+    torch.manual_seed(11)
+    cfg_target = Qwen2Config(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        head_dim=16,
+        tie_word_embeddings=True,
+    )
+    cfg_draft = Qwen2Config(
+        vocab_size=64,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        head_dim=8,
+        tie_word_embeddings=True,
+    )
+    target = Qwen2ForCausalLM(cfg_target)
+    draft = Qwen2ForCausalLM(cfg_draft)
+    target.eval()
+    draft.eval()
+
+    ref_engine = InferenceEngine(
+        model=target,
+        config=cfg_target,
+        num_blocks=16,
+        block_size=8,
+        max_batch_size=2,
+        device=torch.device("cpu"),
+    )
+    spec_engine = InferenceEngine(
+        model=target,
+        config=cfg_target,
+        num_blocks=16,
+        block_size=8,
+        max_batch_size=2,
+        device=torch.device("cpu"),
+        draft_model=draft,
+        speculative_k=3,
+    )
+
+    prompt = [2, 5, 8, 11]
+    ref_seq = ref_engine.add_request(prompt_token_ids=prompt, max_tokens=7, request_id="ref")
+    spec_seq = spec_engine.add_request(prompt_token_ids=prompt, max_tokens=7, request_id="spec")
+
+    while ref_engine.scheduler.has_unfinished_sequences():
+        ref_engine.step()
+    while spec_engine.scheduler.has_unfinished_sequences():
+        spec_engine.step()
+
+    assert spec_seq.status == SequenceStatus.FINISHED
+    assert len(spec_seq.output_token_ids) == 7
+    assert spec_seq.output_token_ids == ref_seq.output_token_ids
+
+
+def test_engine_custom_block_size_propagates_to_sequences():
+    torch.manual_seed(42)
+    cfg = Qwen2Config(
+        vocab_size=128,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        tie_word_embeddings=True,
+    )
+    model = Qwen2ForCausalLM(cfg)
+    model.eval()
+    engine = InferenceEngine(
+        model=model,
+        config=cfg,
+        num_blocks=16,
+        block_size=8,
+        max_batch_size=2,
+        chunked_prefill_size=16,
+        device=torch.device("cpu"),
+    )
+
+    seq = engine.add_request(prompt_token_ids=list(range(10)), max_tokens=2, request_id="bs8")
+    assert seq.block_table.block_size == 8
+
+    while engine.scheduler.has_unfinished_sequences():
+        engine.step()
+    assert seq.status == SequenceStatus.FINISHED
+
+
+def test_engine_prefill_does_not_leak_blocks_on_exhaustion():
+    import pytest
+
+    torch.manual_seed(42)
+    cfg = Qwen2Config(
+        vocab_size=128,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        head_dim=16,
+        tie_word_embeddings=True,
+    )
+    model = Qwen2ForCausalLM(cfg)
+    model.eval()
+    # Only 2 blocks of size 4 (8 tokens total); a 12-token prompt cannot fit.
+    engine = InferenceEngine(
+        model=model,
+        config=cfg,
+        num_blocks=2,
+        block_size=4,
+        max_batch_size=2,
+        chunked_prefill_size=16,
+        enable_prefix_caching=False,
+        device=torch.device("cpu"),
+    )
+
+    engine.add_request(prompt_token_ids=list(range(12)), max_tokens=1, request_id="too-big")
+    with pytest.raises(MemoryError):
+        engine.step()
+
+    # Prefill check must reject before partially allocating blocks from the pool.
+    assert engine.block_pool.num_free == 2
