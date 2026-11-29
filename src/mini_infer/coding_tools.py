@@ -237,7 +237,7 @@ class WorkspaceToolRunner:
         old_text = target.read_text(encoding="utf-8")
         replace = str(args["replace"])
 
-        if args.get("start_line") is not None and "search" not in args:
+        if args.get("start_line") is not None and not args.get("search"):
             lines = old_text.splitlines(keepends=True)
             start = int(args["start_line"])
             end = int(args.get("end_line", start))

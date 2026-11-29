@@ -97,7 +97,13 @@ def test_edit_file_uniqueness_and_confirmation_gate(tmp_path: Path):
     target.write_text("line1\nline2\nline3\n", encoding="utf-8")
     ranged = allow_runner.execute(
         "edit_file",
-        {"path": "app.py", "start_line": 2, "end_line": 2, "replace": "line2_fixed"},
+        {
+            "path": "app.py",
+            "search": None,
+            "start_line": 2,
+            "end_line": 2,
+            "replace": "line2_fixed",
+        },
     )
     assert "Updated" in ranged
     assert target.read_text(encoding="utf-8") == "line1\nline2_fixed\nline3\n"

@@ -6,11 +6,12 @@ How to connect `mini-infer` to Cursor, VS Code Continue, Aider, Cline, and custo
 
 ## Overview
 
-`mini-infer` implements standard OpenAI-compatible endpoints:
-* `POST /v1/chat/completions` (Server-Sent Events streaming)
-* `GET /v1/models`
+`mini-infer` implements OpenAI-compatible endpoints:
+* `POST /v1/chat/completions` — streaming/non-streaming chat, `tools`, `tool_choice`, `response_format` (`text`, `json_object`), `content: null`, multi-part text arrays, `role: "tool"` turns, and Hermes `<tool_call>` parsing into `tool_calls`. Unsupported options such as `json_schema` return HTTP `400`.
+* `POST /v1/completions` — raw text completions and Fill-in-the-Middle (`suffix` mapped to `<|fim_prefix|>...<|fim_suffix|>...<|fim_middle|>`) for IDE autocomplete (Continue.dev).
+* `GET /v1/models` and `GET /health`.
 
-Any tool that works with OpenAI, vLLM, or Ollama works with `mini-infer`.
+Expect pure-PyTorch decode speed (`~8.5–12.3 tok/s` at `c=1` on `Qwen2.5-0.5B`, RTX 3050) rather than C++/CUDA speeds from `llama.cpp` or `vLLM`, and use `Qwen2.5-Coder` checkpoints (`1.5B` / `3B`) if invoking multi-step IDE edit workflows.
 
 ---
 
