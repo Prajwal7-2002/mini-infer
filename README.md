@@ -441,40 +441,45 @@ Evaluated live on **NVIDIA GeForce RTX 3050 6GB Laptop GPU** using zero-overhead
 
 ---
 
-## 🤖 Powering Autonomous Coding Agents (\$0 Cost, 100% Private)
+## 🤖 Coding Tool & Agent Support (Capabilities and Current Limits)
 
-Because `mini-infer` implements an OpenAI-compatible `/v1/chat/completions` streaming API, it serves as a high-throughput, zero-cost backend for local AI and coding agents:
+`mini-infer` now implements both an **OpenAI-compatible agent backend** (`mini-infer serve`) and a **built-in CLI coding agent** (`mini-infer code`), plus multi-language AST/signature indexing (`mini-infer repomap` across `.py`, `.ts/.tsx/.js/.jsx`, `.rs`, `.go`, `.c/.cpp/.h/.hpp`).
 
-### 1. Terminal Pair-Programming Agent ([Aider](https://aider.chat/))
-Run a full-featured terminal coding agent on your local git repository without paying OpenAI API tokens or exposing proprietary code:
+### 1. Built-In Workspace-Confined Coding CLI (`mini-infer code`)
+Run an interactive or single-task coding loop directly inside a repository with diff confirmation before writes or shell commands (pass `--yes` to auto-approve):
 ```bash
-# Terminal 1: Launch mini-infer with Qwen2.5-Coder
-mini-infer serve --model Qwen/Qwen2.5-Coder-0.5B-Instruct --port 8000
+# Single task (asks confirmation before writing or running tests)
+mini-infer code "Fix the failing unit test in tests/test_ops.py" -p . --model Qwen/Qwen2.5-Coder-1.5B-Instruct --kv-cache-dtype int8
 
-# Terminal 2: Run Aider connected to your local mini-infer
-aider --openai-api-base http://127.0.0.1:8000/v1 --openai-api-key none --model openai/Qwen/Qwen2.5-Coder-0.5B-Instruct
+# Interactive coding loop
+mini-infer code -p . --kv-cache-dtype int8
+```
+Tools exposed (`mini_infer.coding_tools`): `list_files`, `read_file`, `search_files`, `edit_file` (exact search/replace or line range `[start_line, end_line]` with unified diff preview), `write_file`, and `run_command`. Path traversal outside `--path` is rejected.
+
+### 2. External Agents & IDEs (Aider / Continue.dev / OpenAI SDK)
+`mini-infer serve` exposes:
+* `POST /v1/chat/completions` — supports OpenAI `tools`, `tool_choice` (`auto`, `none`, `required`, named function), `response_format` (`text`, `json_object`), `content: null`, multi-part content arrays, `role: "tool"` turns, and Qwen2.5 Hermes `<tool_call>` parsing into non-streaming `message.tool_calls` and SSE `delta.tool_calls` (`finish_reason: "tool_calls"`). Unsupported options such as `json_schema` return HTTP `400` rather than failing silently.
+* `POST /v1/completions` — supports raw text completions and Fill-in-the-Middle (`suffix` formatted with `<|fim_prefix|>...<|fim_suffix|>...<|fim_middle|>`) for IDE autocomplete (e.g., Continue.dev).
+* `GET /v1/models` and `GET /health`.
+
+```bash
+# Terminal 1: Launch mini-infer server
+mini-infer serve --model Qwen/Qwen2.5-Coder-1.5B-Instruct --kv-cache-dtype int8 --port 8000
+
+# Terminal 2: Connect Aider or Continue.dev to http://127.0.0.1:8000/v1
 ```
 
-### 2. In-Editor Copilot in VS Code ([Continue.dev](https://continue.dev/))
-Connect `mini-infer` to Continue for free in-editor autocomplete, inline code refactoring (`Ctrl+I`), and workspace chat (`Ctrl+L`):
-```json
-{
-  "models": [
-    {
-      "title": "Local Qwen Coder (mini-infer)",
-      "provider": "openai",
-      "model": "Qwen/Qwen2.5-Coder-0.5B-Instruct",
-      "apiBase": "http://127.0.0.1:8000/v1",
-      "apiKey": "none"
-    }
-  ]
-}
-```
+### 3. Live Agentic Verification & Measured Limits (RTX 3050 6 GB)
+Measured with [scripts/eval_coding_agent.py](scripts/eval_coding_agent.py) on an **NVIDIA GeForce RTX 3050 6GB Laptop GPU** (`Qwen/Qwen2.5-1.5B-Instruct`, `bfloat16`, `--kv-cache-dtype int8`, `512` KV blocks, `3,243.8 MB` peak VRAM):
 
-### 3. Why `mini-infer` Excels at Agentic Workloads
-* **Radix Prefix Caching**: Autonomous agents repeatedly send full repository file trees, schemas, and instructions on every step. With radix prefix caching, only the new suffix is prefilled; on an RTX 3050 a ~3,000-token shared prefix goes from 480 ms to 68 ms TTFT.
-* **Continuous Batching for Multi-Agent Loops**: When orchestrating multi-agent loops (e.g., Planner + Critic + Coder in AutoGen, CrewAI, or LangGraph), `mini-infer` dynamically batches concurrent subagent streams in a unified `[batch_size, 1]` forward pass.
-* **Graceful Preemption**: Prevents out-of-memory crashes during burst multi-agent tool loops by re-queueing lowest-priority sequences back to `WAITING`.
+* **OpenAI tool-call round-trip (`/v1/chat/completions`)**: Passed (`tool_call_issued: true`, `tool_followup_ok: true` with `role="tool"` + `content: null`, `5.051 s`).
+* **FIM autocomplete (`/v1/completions` with `suffix`)**: Passed syntax verification via `ast.parse` (`fim_valid_ast: true`, `1.467 s`).
+* **Multi-step autonomous `CodingAgent` bugfixes (`3` temp-repo `pytest` tasks)**: **`0 / 3`** passed on general `Qwen/Qwen2.5-1.5B-Instruct` — at 1.5B without Coder post-training, the model repeatedly guessed invalid `search` strings without reading files first (or matched single-word identifiers awkwardly); `Qwen2.5-Coder-1.5B/3B` remains the intended target for coding edits (not yet measured in this sweep because Hub weight download stalled).
+* **Engine caveats for real agent loops**:
+  * Single-stream pure-PyTorch decode is CPU-bound (`8.5–12.3 tok/s` at `c=1` on `0.5B`), vs `~190 tok/s` for quantized `llama.cpp`/Ollama on the same GPU.
+  * Prefix caching is hash-based across exact 16-token blocks (`2.2×` TTFT speedup at `~935` tokens, `7.0×` at `~3,040` tokens on `0.5B`).
+  * `--draft-model` speculative mode uses separate contiguous KV caches (bypassing `block_pool` and `prefix_cache`) and steps active sequences sequentially.
+  * Single-request KV exhaustion returns HTTP `507` without breaking subsequent requests; SSE mid-stream preemption terminates the preempted stream rather than restarting from token 0.
 
 ---
 

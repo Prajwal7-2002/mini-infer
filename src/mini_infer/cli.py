@@ -8,6 +8,32 @@ app = typer.Typer(
 )
 console = Console()
 
+VALID_QUANTS = ("int4", "int8", "ternary", "sparse24")
+VALID_KV_CACHE = ("auto", "int8", "fp8", "int4")
+
+
+def _validate_and_select_device(quant: str | None, kv_cache_dtype: str, device: str) -> str:
+    """Validate quantization / KV options and resolve torch device string."""
+    import torch
+
+    if quant and quant.lower() not in VALID_QUANTS:
+        console.print(
+            f"[bold red]Error:[/bold red] Unsupported quantization scheme '{quant}'. "
+            f"Choose from: {', '.join(VALID_QUANTS)}."
+        )
+        raise typer.Exit(1)
+    if kv_cache_dtype and kv_cache_dtype.lower() not in VALID_KV_CACHE:
+        console.print(
+            f"[bold red]Error:[/bold red] Unsupported kv-cache-dtype '{kv_cache_dtype}'. "
+            f"Choose from: {', '.join(VALID_KV_CACHE)}."
+        )
+        raise typer.Exit(1)
+    return (
+        "cuda"
+        if (device == "auto" and torch.cuda.is_available())
+        else ("cpu" if device == "auto" else device)
+    )
+
 
 @app.command()
 def serve(
@@ -63,25 +89,7 @@ def serve(
     from mini_infer.engine import InferenceEngine
     from mini_infer.models.loader import load_model_from_safetensors
 
-    valid_quants = ("int4", "int8", "ternary", "sparse24")
-    if quant and quant.lower() not in valid_quants:
-        console.print(
-            f"[bold red]Error:[/bold red] Unsupported quantization scheme '{quant}'. Choose from: {', '.join(valid_quants)}."
-        )
-        raise typer.Exit(1)
-
-    valid_kv_cache = ("auto", "int8", "fp8", "int4")
-    if kv_cache_dtype and kv_cache_dtype.lower() not in valid_kv_cache:
-        console.print(
-            f"[bold red]Error:[/bold red] Unsupported kv-cache-dtype '{kv_cache_dtype}'. Choose from: {', '.join(valid_kv_cache)}."
-        )
-        raise typer.Exit(1)
-
-    selected_device = (
-        "cuda"
-        if (device == "auto" and torch.cuda.is_available())
-        else ("cpu" if device == "auto" else device)
-    )
+    selected_device = _validate_and_select_device(quant, kv_cache_dtype, device)
     quant_info = f", quant={quant.upper()}" if quant else ""
     console.print(
         f"[bold cyan]mini-infer[/bold cyan] serving [bold green]{model}[/bold green] on [yellow]{host}:{port}[/yellow] ({selected_device}) [kv_cache={kv_cache_dtype}{quant_info}]"
@@ -142,21 +150,35 @@ def repomap(
     output: str | None = typer.Option(
         None, "--output", "-o", help="Optional output markdown file path"
     ),
+    ext: str | None = typer.Option(
+        None,
+        "--ext",
+        help="Comma-separated extensions (e.g. .py,.ts,.rs); defaults to multi-language code extensions",
+    ),
 ):
-    """Generate an AST-based repository map skeleton for LLM coding prompts."""
+    """Generate an AST/signature repository map skeleton for LLM coding prompts."""
     from pathlib import Path
 
-    from mini_infer.repomap import build_repo_map, estimate_tokens
+    from mini_infer.repomap import DEFAULT_CODE_EXTENSIONS, build_repo_map, estimate_tokens
 
     target_path = Path(path)
     if not target_path.exists():
         console.print(f"[bold red]Error:[/bold red] Path '{path}' does not exist.")
         raise typer.Exit(1)
 
+    extensions = (
+        tuple(
+            e.strip() if e.strip().startswith(".") else f".{e.strip()}"
+            for e in ext.split(",")
+            if e.strip()
+        )
+        if ext
+        else DEFAULT_CODE_EXTENSIONS
+    )
     console.print(
         f"Indexing repository AST for [cyan]{target_path.resolve()}[/cyan] (budget: {max_tokens} tokens)..."
     )
-    skeleton = build_repo_map(target_path, max_tokens=max_tokens)
+    skeleton = build_repo_map(target_path, max_tokens=max_tokens, file_extensions=extensions)
     est = estimate_tokens(skeleton)
     console.print(f"[bold green]Repo map generated:[/bold green] ~{est} tokens")
 
@@ -209,25 +231,7 @@ def chat(
     from mini_infer.models.loader import load_model_from_safetensors
     from mini_infer.repomap import build_repo_map, estimate_tokens
 
-    valid_quants = ("int4", "int8", "ternary", "sparse24")
-    if quant and quant.lower() not in valid_quants:
-        console.print(
-            f"[bold red]Error:[/bold red] Unsupported quantization scheme '{quant}'. Choose from: {', '.join(valid_quants)}."
-        )
-        raise typer.Exit(1)
-
-    valid_kv_cache = ("auto", "int8", "fp8", "int4")
-    if kv_cache_dtype and kv_cache_dtype.lower() not in valid_kv_cache:
-        console.print(
-            f"[bold red]Error:[/bold red] Unsupported kv-cache-dtype '{kv_cache_dtype}'. Choose from: {', '.join(valid_kv_cache)}."
-        )
-        raise typer.Exit(1)
-
-    selected_device = (
-        "cuda"
-        if (device == "auto" and torch.cuda.is_available())
-        else ("cpu" if device == "auto" else device)
-    )
+    selected_device = _validate_and_select_device(quant, kv_cache_dtype, device)
     quant_info = f", quant={quant.upper()}" if quant else ""
     mem_info = ", memory=active" if memory else ""
 
@@ -574,6 +578,124 @@ def memory_consolidate(
 
 
 app.add_typer(memory_app, name="memory")
+
+
+@app.command()
+def code(
+    task: str | None = typer.Argument(
+        None, help="Coding task to execute autonomously (omit for interactive loop)"
+    ),
+    path: str = typer.Option(".", "--path", "-p", help="Target workspace root directory"),
+    model: str = typer.Option(
+        "Qwen/Qwen2.5-Coder-1.5B-Instruct",
+        "--model",
+        "-m",
+        help="Model path or HuggingFace repo ID",
+    ),
+    max_steps: int = typer.Option(8, "--max-steps", help="Maximum tool-use iterations per task"),
+    max_tokens: int = typer.Option(1024, "--max-tokens", help="Maximum tokens per generation step"),
+    num_blocks: int = typer.Option(1024, "--num-blocks", help="Number of physical Paged KV blocks"),
+    device: str = typer.Option("auto", "--device", help="Device (cuda/cpu/auto)"),
+    kv_cache_dtype: str = typer.Option(
+        "int8",
+        "--kv-cache-dtype",
+        help="KV-cache precision: auto, int8, fp8, or int4",
+    ),
+    quant: str | None = typer.Option(
+        None,
+        "--quant",
+        "-q",
+        help="Sub-byte weight quantization scheme: int4, int8, ternary, sparse24",
+    ),
+    group_size: int = typer.Option(64, "--group-size", help="Block size for weight quantization"),
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        "-y",
+        help="Auto-approve file writes and shell commands without confirmation",
+    ),
+    memory: bool = typer.Option(
+        True, "--memory/--no-memory", help="Enable persistent Agent Memory recall"
+    ),
+):
+    """Autonomous terminal coding agent with workspace-confined tools and diff approval."""
+    from pathlib import Path
+
+    import torch
+    from transformers import AutoTokenizer
+
+    from mini_infer.coding_agent import CodingAgent
+    from mini_infer.engine import InferenceEngine
+    from mini_infer.memory import MemoryEngine
+    from mini_infer.models.loader import load_model_from_safetensors
+
+    workspace = Path(path).resolve()
+    if not workspace.is_dir():
+        console.print(f"[bold red]Error:[/bold red] Workspace directory '{path}' does not exist.")
+        raise typer.Exit(1)
+
+    selected_device = _validate_and_select_device(quant, kv_cache_dtype, device)
+    console.print(
+        f"[bold cyan]mini-infer code[/bold cyan] ({selected_device}, model={model}, kv={kv_cache_dtype})"
+    )
+
+    tokenizer = AutoTokenizer.from_pretrained(model)
+    model_instance, config = load_model_from_safetensors(
+        model, device=selected_device, quant_scheme=quant, group_size=group_size
+    )
+    engine = InferenceEngine(
+        model=model_instance,
+        config=config,
+        num_blocks=num_blocks,
+        block_size=16,
+        device=torch.device(selected_device),
+        kv_cache_dtype=kv_cache_dtype,
+        enable_prefix_caching=True,
+    )
+    memory_engine = MemoryEngine() if memory else None
+
+    def _confirm_action(title: str, preview: str) -> bool:
+        console.print(f"\n[bold yellow]Pending action:[/bold yellow] {title}")
+        console.print(preview)
+        return typer.confirm("Apply this action?", default=False)
+
+    def _on_tool(name: str, args: dict, obs: str) -> None:
+        short_obs = obs.splitlines()[0] if obs else ""
+        console.print(f"[magenta][tool][/magenta] {name}({args}) -> {short_obs}")
+
+    agent = CodingAgent(
+        engine=engine,
+        tokenizer=tokenizer,
+        workspace=workspace,
+        memory_engine=memory_engine,
+        max_steps=max_steps,
+        max_tokens=max_tokens,
+        auto_approve=yes,
+        confirm_fn=_confirm_action,
+    )
+
+    def _run_one(prompt_task: str) -> None:
+        res = agent.run_task(prompt_task, tool_cb=_on_tool)
+        console.print(
+            f"\n[bold cyan]Result ({res.steps} step(s), {res.tool_calls_made} tool call(s)):[/bold cyan]"
+        )
+        console.print(res.final_text)
+        if res.hit_max_steps:
+            console.print("[yellow]Reached max_steps limit before final response.[/yellow]")
+
+    if task:
+        _run_one(task)
+        return
+
+    while True:
+        try:
+            prompt_task = typer.prompt("Task")
+        except (KeyboardInterrupt, EOFError):
+            break
+        if prompt_task.strip().lower() in ("exit", "quit", "q"):
+            break
+        if prompt_task.strip():
+            _run_one(prompt_task)
 
 
 if __name__ == "__main__":

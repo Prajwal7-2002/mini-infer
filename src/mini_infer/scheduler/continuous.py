@@ -44,6 +44,9 @@ class Sequence:
         self.past_key_values = None
         self.prompt_tokens_processed: int = 0
         self._rng_generator = None
+        self.error: str | None = None
+        self.error_status: int = 500
+        self.was_preempted: bool = False
 
     def get_generator(self, device) -> object | None:
         """Return a per-sequence seeded torch.Generator when seed is configured."""
@@ -154,6 +157,8 @@ class ContinuousScheduler:
         """Preempt a running sequence under memory pressure to avoid OOM crash."""
         if sequence in self.running:
             self.running.remove(sequence)
+        if sequence.output_token_ids:
+            sequence.was_preempted = True
         sequence.free(self.block_pool)
         sequence.prompt_tokens_processed = 0
         sequence.output_token_ids.clear()

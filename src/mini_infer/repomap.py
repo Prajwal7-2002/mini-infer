@@ -8,7 +8,67 @@ and prefix caching.
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
+
+DEFAULT_CODE_EXTENSIONS: tuple[str, ...] = (
+    ".py",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".rs",
+    ".go",
+    ".c",
+    ".cpp",
+    ".h",
+    ".hpp",
+)
+
+_EXT_TO_FENCE_LANG: dict[str, str] = {
+    ".py": "python",
+    ".ts": "ts",
+    ".tsx": "tsx",
+    ".js": "js",
+    ".jsx": "jsx",
+    ".rs": "rust",
+    ".go": "go",
+    ".c": "c",
+    ".h": "c",
+    ".cpp": "cpp",
+    ".hpp": "cpp",
+}
+
+_CONTROL_KEYWORDS = ("if", "for", "while", "switch", "catch", "return", "else", "match")
+
+_LANG_DECL_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
+    "ts": (
+        re.compile(
+            r"^\s*(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?"
+            r"(?:function\*?|class|interface|type|enum)\b.*"
+        ),
+        re.compile(
+            r"^\s*(?:(?:public|private|protected|static|async)\s+)*[A-Za-z_]\w*\s*\([^;{}]*\)(?:\s*:\s*[^\{;]+)?\s*\{?\s*$"
+        ),
+    ),
+    "rust": (
+        re.compile(
+            r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+|unsafe\s+|const\s+)?"
+            r"(?:fn|struct|enum|trait|impl|type|mod)\b.*"
+        ),
+    ),
+    "go": (re.compile(r"^\s*(?:func|type)\b.*"),),
+    "cpp": (
+        re.compile(r"^\s*(?:template\s*<[^>]+>\s*)?(?:class|struct|enum|namespace)\b.*"),
+        re.compile(
+            r"^\s*[A-Za-z_][\w:<>\*&\s]+\s+~?[A-Za-z_]\w*\s*\([^;{}]*\)\s*(?:const|override|noexcept)?\s*[{;]\s*$"
+        ),
+    ),
+}
+_LANG_DECL_PATTERNS["tsx"] = _LANG_DECL_PATTERNS["ts"]
+_LANG_DECL_PATTERNS["js"] = _LANG_DECL_PATTERNS["ts"]
+_LANG_DECL_PATTERNS["jsx"] = _LANG_DECL_PATTERNS["ts"]
+_LANG_DECL_PATTERNS["c"] = _LANG_DECL_PATTERNS["cpp"]
 
 DEFAULT_IGNORES = {
     ".git",
@@ -95,22 +155,16 @@ def _format_function_signature(
     return sig
 
 
-def extract_file_skeleton(
-    file_path: Path | str, include_docstrings: bool = True, include_private: bool = False
+def _is_binary_bytes(raw: bytes) -> bool:
+    """Return True when raw bytes look binary (contain NUL bytes)."""
+    return b"\x00" in raw
+
+
+def _extract_python_skeleton(
+    source: str, path: Path, include_docstrings: bool = True, include_private: bool = False
 ) -> str:
-    """Parse a Python source file and extract classes, methods, and function signatures.
-
-    Args:
-        file_path: Path to the .py source file.
-        include_docstrings: Whether to include 1-line docstring summaries.
-        include_private: Whether to include private helper functions (_func).
-
-    Returns:
-        Formatted Python skeleton string.
-    """
-    path = Path(file_path)
+    """Extract Python class and typed function signatures via AST."""
     try:
-        source = path.read_text(encoding="utf-8", errors="replace")
         tree = ast.parse(source, filename=str(path))
     except Exception as e:
         return f"# Could not parse {path.name}: {e}"
@@ -176,6 +230,51 @@ def extract_file_skeleton(
     return "\n".join(lines).strip()
 
 
+def _extract_regex_skeleton(source: str, lang: str, include_private: bool = False) -> str:
+    """Extract structural declarations and signatures for non-Python languages."""
+    patterns = _LANG_DECL_PATTERNS.get(lang, ())
+    if not patterns:
+        return ""
+    lines: list[str] = []
+    for raw_line in source.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith(("//", "/*", "*", "#")):
+            continue
+        first_tok = stripped.split("(", 1)[0].split(None, 1)[0]
+        if first_tok in _CONTROL_KEYWORDS:
+            continue
+        if not include_private and stripped.startswith("private "):
+            continue
+        if any(pat.match(raw_line) for pat in patterns):
+            clean = raw_line.rstrip()
+            if clean.endswith("{") and not clean.endswith("{}"):
+                clean = clean[:-1].rstrip()
+            lines.append(clean)
+    return "\n".join(lines).strip()
+
+
+def extract_file_skeleton(
+    file_path: Path | str, include_docstrings: bool = True, include_private: bool = False
+) -> str:
+    """Extract class, struct, interface, and function signatures for a source file."""
+    path = Path(file_path)
+    try:
+        raw = path.read_bytes()
+    except OSError as e:
+        return f"# Could not read {path.name}: {e}"
+    if _is_binary_bytes(raw):
+        return ""
+
+    source = raw.decode("utf-8", errors="replace")
+    suffix = path.suffix.lower()
+    if suffix == ".py":
+        return _extract_python_skeleton(
+            source, path, include_docstrings=include_docstrings, include_private=include_private
+        )
+    lang = _EXT_TO_FENCE_LANG.get(suffix, "")
+    return _extract_regex_skeleton(source, lang, include_private=include_private)
+
+
 def estimate_tokens(text: str) -> int:
     """Fast approximation of token count (~3.8 characters per token for source code)."""
     return max(1, int(len(text) / 3.8))
@@ -184,34 +283,22 @@ def estimate_tokens(text: str) -> int:
 def build_repo_map(
     root_dir: str | Path = ".",
     max_tokens: int = 1500,
-    file_extensions: tuple[str, ...] = (".py",),
+    file_extensions: tuple[str, ...] = DEFAULT_CODE_EXTENSIONS,
     include_docstrings: bool = True,
     include_private: bool = False,
 ) -> str:
-    """Build a compact, token-budgeted repository skeleton map for LLM prompts.
-
-    Args:
-        root_dir: Root directory of the codebase.
-        max_tokens: Maximum target token budget.
-        file_extensions: File extensions to index (default: ('.py',)).
-        include_docstrings: Whether to include 1-line docstring summaries.
-        include_private: Whether to include private methods/helpers.
-
-    Returns:
-        Structured Markdown string containing the repository skeleton.
-    """
+    """Build a compact, token-budgeted repository skeleton map for LLM prompts."""
     root = Path(root_dir).resolve()
+    ext_set = {e.lower() for e in file_extensions}
     all_files: list[Path] = []
 
     for path in sorted(root.rglob("*")):
-        if path.is_file() and path.suffix in file_extensions:
-            # Check if any parent part is in ignores
+        if path.is_file() and path.suffix.lower() in ext_set:
             rel_parts = path.relative_to(root).parts
             if any(part in DEFAULT_IGNORES or part.startswith(".") for part in rel_parts[:-1]):
                 continue
             all_files.append(path)
 
-    # First pass: full skeletons
     file_skeletons: list[tuple[str, str]] = []
     for f in all_files:
         rel_path = f.relative_to(root).as_posix()
@@ -225,7 +312,8 @@ def build_repo_map(
         header = f"# Repository Map: {root.name}\n\n"
         sections = []
         for rel_path, skel in skeletons:
-            sections.append(f"### `{rel_path}`\n```python\n{skel}\n```")
+            fence_lang = _EXT_TO_FENCE_LANG.get(Path(rel_path).suffix.lower(), "text")
+            sections.append(f"### `{rel_path}`\n```{fence_lang}\n{skel}\n```")
         return header + "\n\n".join(sections)
 
     output = render_output(file_skeletons)

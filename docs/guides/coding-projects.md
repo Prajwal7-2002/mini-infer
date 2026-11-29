@@ -13,9 +13,18 @@ When developing with local models on consumer hardware (e.g., 4 GB to 8 GB lapto
 3. **Repeated Prefill Latency**: Asking multi-turn questions (*"explain line 12"*, *"now write tests"*) forces standard engines to re-prefill the entire codebase from scratch every time, causing 30–60 second latency stalls.
 
 `mini-infer` solves this with a 3-part systems pipeline:
-* **AST Repo-Map (`mini-infer repomap`)**: Compresses entire directories into a dense, typed ~1,000-token skeleton.
-* **Dynamic INT8 KV-Cache (`--kv-cache-dtype int8`)**: Drops KV DRAM memory by **48.4%** in pure PyTorch.
-* **Radix Prefix Caching**: Reuses KV blocks across turns, reducing follow-up Time-To-First-Token (TTFT) by up to **70×**.
+* **Multi-Language Repo-Map (`mini-infer repomap`)**: Compresses Python (AST), TypeScript/JavaScript, Rust, Go, and C/C++ directories into a token-budgeted skeleton.
+* **Dynamic INT8 KV-Cache (`--kv-cache-dtype int8`)**: Drops KV storage by **48.4%** (`96.00 MB` -> `49.50 MB` for 8,192 tokens on 0.5B) in pure PyTorch.
+* **Prefix Caching**: Reuses exact 16-token KV prefix blocks across turns, cutting warmed-up TTFT by **2.2×** at ~935 prompt tokens (`143 ms -> 66 ms`) and **7.0×** at ~3,040 tokens (`480 ms -> 68 ms`) on an RTX 3050 (`Qwen2.5-0.5B`).
+
+### Autonomous CLI Agent (`mini-infer code`)
+In addition to `mini-infer chat` (Q&A) and `mini-infer repomap`, you can run bounded file-editing and test loops directly with `mini-infer code`:
+
+```bash
+mini-infer code "Fix the bug in ops.py and run pytest" -p . --model Qwen/Qwen2.5-Coder-1.5B-Instruct --kv-cache-dtype int8
+```
+
+`mini-infer code` requires confirmation before writing diffs or running shell commands unless `--yes` is passed, and keeps all file access inside `-p`. Note that in a 3-task `pytest` check on RTX 3050 using general `Qwen/Qwen2.5-1.5B-Instruct`, tool-calling protocol succeeded while autonomous bugfix completion scored `0 / 3`; use coding-tuned weights (`Qwen2.5-Coder-1.5B` or `3B`) for practical edits.
 
 ---
 

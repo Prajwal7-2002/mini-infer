@@ -1,0 +1,173 @@
+"""Autonomous CLI coding agent loop using mini-infer InferenceEngine and WorkspaceToolRunner."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from mini_infer.coding_tools import CODING_TOOLS, WorkspaceToolRunner
+from mini_infer.repomap import build_repo_map
+from mini_infer.tool_protocol import format_qwen_agent_chat, parse_tool_calls
+
+
+@dataclass
+class AgentTurnResult:
+    """Summary of one completed CodingAgent task execution."""
+
+    steps: int
+    tool_calls_made: int
+    final_text: str
+    hit_max_steps: bool
+
+
+class CodingAgent:
+    """Multi-step repository coding agent over mini-infer's local engine."""
+
+    def __init__(
+        self,
+        engine: Any,
+        tokenizer: Any,
+        workspace: str | Path = ".",
+        memory_engine: Any = None,
+        max_steps: int = 8,
+        max_tokens: int = 1024,
+        repomap_tokens: int = 1200,
+        auto_approve: bool = False,
+        confirm_fn: Callable[[str, str], bool] | None = None,
+    ):
+        self.engine = engine
+        self.tokenizer = tokenizer
+        self.workspace = Path(workspace).resolve()
+        self.memory_engine = memory_engine
+        self.max_steps = max(1, max_steps)
+        self.max_tokens = max_tokens
+        self.repo_map = build_repo_map(self.workspace, max_tokens=repomap_tokens)
+
+        effective_confirm = (lambda _t, _p: True) if auto_approve else confirm_fn
+        self.tool_runner = WorkspaceToolRunner(self.workspace, confirm_fn=effective_confirm)
+
+        static_system = (
+            "You are a concise, precise software engineering agent working inside this workspace. "
+            "The workspace skeleton below omits function bodies (`...`). Always call `read_file` "
+            "on a file BEFORE calling `edit_file`, because `search` must match exact file lines "
+            "(never copy `...`). After editing, run tests with `run_command` to verify before replying.\n\n"
+            f"Workspace skeleton:\n{self.repo_map}"
+        )
+        self.messages: list[dict[str, Any]] = [{"role": "system", "content": static_system}]
+
+    def _stop_token_ids(self) -> set[int]:
+        stops: set[int] = set()
+        if getattr(self.tokenizer, "eos_token_id", None) is not None:
+            stops.add(self.tokenizer.eos_token_id)
+        try:
+            im_end = self.tokenizer.convert_tokens_to_ids("<|im_end|>")
+            if isinstance(im_end, int) and im_end != getattr(self.tokenizer, "unk_token_id", None):
+                stops.add(im_end)
+        except Exception:
+            pass
+        return stops
+
+    def _generate_once(
+        self, prompt_text: str, stream_cb: Callable[[str], None] | None = None
+    ) -> str:
+        prompt_ids = self.tokenizer.encode(prompt_text)
+        req_id = f"agent-{len(self.messages)}"
+        stop_ids = self._stop_token_ids()
+        self.engine.add_request(
+            prompt_ids,
+            max_tokens=self.max_tokens,
+            temperature=0.0,
+            stop_token_ids=stop_ids,
+            request_id=req_id,
+        )
+
+        gen_tokens: list[int] = []
+        emitted_len = 0
+        while self.engine.scheduler.has_unfinished_sequences():
+            outputs = self.engine.step()
+            for seq, tok_id in outputs or ():
+                if seq.request_id != req_id or tok_id in stop_ids:
+                    continue
+                gen_tokens.append(tok_id)
+                if stream_cb is not None:
+                    decoded = self.tokenizer.decode(gen_tokens, skip_special_tokens=True)
+                    if not decoded.endswith("\ufffd") and len(decoded) > emitted_len:
+                        stream_cb(decoded[emitted_len:])
+                        emitted_len = len(decoded)
+
+        return self.tokenizer.decode(gen_tokens, skip_special_tokens=True).strip()
+
+    def run_task(
+        self,
+        task: str,
+        stream_cb: Callable[[str], None] | None = None,
+        tool_cb: Callable[[str, dict[str, Any], str], None] | None = None,
+    ) -> AgentTurnResult:
+        """Execute a coding task via bounded tool-call -> observation steps."""
+        user_content = task
+        if self.memory_engine is not None:
+            mem_block = self.memory_engine.format_prompt_context(task, max_tokens=250)
+            if mem_block:
+                # Place dynamic memory after static system/repomap so prefix cache hits across steps.
+                user_content = f"{mem_block}\n{task}"
+
+        self.messages.append({"role": "user", "content": user_content})
+        tool_calls_made = 0
+        last_text = ""
+
+        for step_num in range(1, self.max_steps + 1):
+            prompt = format_qwen_agent_chat(self.messages, tools=CODING_TOOLS)
+            raw_output = self._generate_once(prompt, stream_cb=stream_cb)
+            text_content, tool_calls = parse_tool_calls(raw_output)
+            last_text = text_content or raw_output
+
+            if not tool_calls:
+                self.messages.append({"role": "assistant", "content": last_text})
+                return AgentTurnResult(
+                    steps=step_num,
+                    tool_calls_made=tool_calls_made,
+                    final_text=last_text,
+                    hit_max_steps=False,
+                )
+
+            self.messages.append(
+                {
+                    "role": "assistant",
+                    "content": text_content,
+                    "tool_calls": tool_calls,
+                }
+            )
+            for tc in tool_calls:
+                tool_calls_made += 1
+                fn_name = tc["function"]["name"]
+                raw_args = tc["function"]["arguments"]
+                try:
+                    parsed_args = json.loads(raw_args) if raw_args else {}
+                    if not isinstance(parsed_args, dict):
+                        raise ValueError("Tool arguments must decode to a JSON object.")
+                    observation = self.tool_runner.execute(fn_name, parsed_args)
+                except Exception as exc:
+                    parsed_args = {}
+                    observation = f"Error parsing arguments for '{fn_name}': {exc}"
+
+                if tool_cb is not None:
+                    tool_cb(fn_name, parsed_args, observation)
+
+                self.messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "name": fn_name,
+                        "content": observation,
+                    }
+                )
+
+        return AgentTurnResult(
+            steps=self.max_steps,
+            tool_calls_made=tool_calls_made,
+            final_text=last_text,
+            hit_max_steps=True,
+        )

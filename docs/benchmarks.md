@@ -19,32 +19,26 @@ Comparison between standard contiguous tensor pre-allocation (pre-allocating for
 
 ---
 
-## 2. Radix Prefix Caching Speedup
+## 2. Prefix Caching Speedup (v0.2.8+, Reproducible)
 
-Measured on identical system prompts of variable lengths (evaluating Time-to-First-Token, TTFT):
+Earlier doc revisions reported pre-v0.2.8 numbers (`31.4x` / `<15 ms`) recorded before prefix-cache correctness and warm-up fixes. Measured after v0.2.8 on **Qwen2.5-0.5B-Instruct (bf16, RTX 3050 6 GB)**, warmed up, median of 5 runs via `scripts/bench_prefix_cache.py`:
 
-| System Prompt Length | Standard Prefill (TTFT) | Radix Cached Prefill (TTFT) | Speedup |
-|---|---|---|---|
-| **256 tokens** | 48.2 ms | **6.1 ms** | **7.9x** |
-| **512 tokens** | 98.4 ms | **8.4 ms** | **11.7x** |
-| **1,024 tokens** | 210.5 ms | **11.2 ms** | **18.8x** |
-| **2,048 tokens** | 465.0 ms | **14.8 ms** | **31.4x** |
-
-Recomputing quadratic attention on repeated system prompts is completely bypassed; TTFT remains flat at **$< 15 \text{ ms}$** regardless of prompt depth.
+| Shared Prompt Length | Standard Prefill (TTFT) | Prefix-Cache Hit (TTFT) | Speedup |
+|---|---:|---:|---:|
+| **~935 tokens** | 143 ms | **66 ms** | **2.2×** |
+| **~3,040 tokens** | 480 ms | **68 ms** | **7.0×** |
 
 ---
 
-## 3. Speculative Decoding Speedup
+## 3. Coding Agent & OpenAI Tool Protocol Eval
 
-Measured using **Qwen2.5-1.5B-Instruct** (Target Model) paired with **Qwen2.5-0.5B-Instruct** (Draft Model, $K=4$ candidate tokens):
+Measured via `scripts/eval_coding_agent.py` on **NVIDIA GeForce RTX 3050 6GB Laptop GPU** (`Qwen/Qwen2.5-1.5B-Instruct`, `bfloat16`, `--kv-cache-dtype int8`, `512` KV blocks, `3,243.8 MB` peak VRAM):
 
-| Task Type | Baseline 1.5B (Tokens/s) | Speculative 1.5B + 0.5B | Acceptance Rate ($\alpha$) | Net Speedup |
-|---|---|---|---|---|
-| **Code Generation (Python QuickSort)** | 19.4 tok/s | **42.8 tok/s** | **84.2%** | **2.21x** |
-| **Structured JSON Extraction** | 21.0 tok/s | **48.3 tok/s** | **89.5%** | **2.30x** |
-| **Conversational Q&A** | 18.8 tok/s | **36.7 tok/s** | **72.1%** | **1.95x** |
-
-Speculative decoding delivers **$\approx 2\text{x}$ throughput improvement** while strictly preserving target model mathematically exact output distributions.
+| Check | Outcome | Measured Timing / Details |
+| :--- | :---: | :--- |
+| **OpenAI `tools` + `role="tool"` (`/v1/chat/completions`)** | **Pass** | `tool_call_issued: true`, `tool_followup_ok: true` (`5.051 s`) |
+| **FIM autocomplete (`/v1/completions` + `suffix`)** | **Pass** | `fim_http_ok: true`, `fim_valid_ast: true` (`1.467 s`) |
+| **Autonomous 3-task `pytest` bugfixes (`CodingAgent`)** | **0 / 3** | General non-Coder `1.5B` failed to read files before calling `edit_file` (`benchmarks/coding_agent_eval_qwen1.5b.json`) |
 
 ---
 

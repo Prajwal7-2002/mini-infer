@@ -158,3 +158,28 @@ def test_scheduler_and_sequence_honor_custom_block_size():
     prefill, decode = scheduler.schedule()
     assert [s.request_id for s in prefill] == ["B32"]
     assert decode == []
+
+
+def test_preemption_after_output_marks_was_preempted():
+    pool = BlockPool(
+        num_blocks=2,
+        block_size=16,
+        num_layers=1,
+        num_kv_heads=1,
+        head_dim=32,
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+    )
+    scheduler = ContinuousScheduler(pool, max_batch_size=2)
+    seq_no_out = Sequence(prompt_token_ids=[1, 2], max_tokens=5, request_id="P0")
+    seq_with_out = Sequence(prompt_token_ids=[3, 4], max_tokens=5, request_id="P1")
+    scheduler.add_sequence(seq_no_out)
+    scheduler.add_sequence(seq_with_out)
+    scheduler.schedule()
+
+    seq_with_out.append_token(42)
+    scheduler.preempt(seq_no_out)
+    scheduler.preempt(seq_with_out)
+
+    assert seq_no_out.was_preempted is False
+    assert seq_with_out.was_preempted is True
