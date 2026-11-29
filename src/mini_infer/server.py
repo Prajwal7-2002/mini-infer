@@ -4,6 +4,8 @@ import threading
 import time
 from collections.abc import AsyncGenerator
 
+from typing import Any
+
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -11,11 +13,20 @@ from pydantic import BaseModel
 from mini_infer import __version__
 from mini_infer.engine import InferenceEngine
 from mini_infer.models.sampler import SamplingParams
+from mini_infer.tool_protocol import (
+    format_qwen_agent_chat,
+    parse_tool_calls,
+    validate_agent_request_options,
+)
 
 
 class ChatMessage(BaseModel):
+    model_config = {"extra": "ignore"}
     role: str
-    content: str
+    content: str | list[dict[str, Any]] | None = None
+    tool_calls: list[dict[str, Any]] | None = None
+    tool_call_id: str | None = None
+    name: str | None = None
 
 
 class ChatCompletionRequest(BaseModel):
@@ -24,10 +35,13 @@ class ChatCompletionRequest(BaseModel):
     messages: list[ChatMessage]
     temperature: float = 0.0
     top_p: float = 1.0
-    max_tokens: int = 128
+    max_tokens: int = 1024
     stream: bool = False
     stop: str | list[str] | None = None
     seed: int | None = None
+    tools: list[dict[str, Any]] | None = None
+    tool_choice: str | dict[str, Any] | None = None
+    response_format: dict[str, Any] | None = None
 
 
 app = FastAPI(title="mini-infer", description="Continuous-Batching LLM Inference Server")
@@ -43,13 +57,17 @@ def short_model_id(name: str) -> str:
     return base.removesuffix("-instruct")
 
 
-def format_qwen_chat(messages: list[ChatMessage]) -> str:
-    """Format messages using the Qwen2.5 chat template."""
-    formatted = ""
-    for msg in messages:
-        formatted += f"<|im_start|>{msg.role}\n{msg.content}<|im_end|>\n"
-    formatted += "<|im_start|>assistant\n"
-    return formatted
+def format_qwen_chat(
+    messages: list[ChatMessage],
+    tools: list[dict[str, Any]] | None = None,
+    tool_choice: str | dict[str, Any] | None = None,
+    response_format: dict[str, Any] | None = None,
+) -> str:
+    """Format OpenAI messages (including tool turns) using the Qwen2.5 template."""
+    msg_dicts = [m.model_dump() for m in messages]
+    return format_qwen_agent_chat(
+        msg_dicts, tools=tools, tool_choice=tool_choice, response_format=response_format
+    )
 
 
 @app.get("/health")
@@ -204,12 +222,53 @@ def _apply_stop_strings(text: str, stop_strings: list[str]) -> tuple[str, bool]:
     return (text[:earliest], True) if matched else (text, False)
 
 
+_TOOL_TAG = "<tool_call>"
+
+
+def _safe_stream_text_end(
+    decoded: str,
+    emitted_len: int,
+    stop_hold: int,
+    finished: bool,
+    stop_matched: bool,
+    tools_enabled: bool,
+) -> int:
+    """Compute exclusive end index safe to emit in delta.content while streaming."""
+    if finished or stop_matched:
+        return len(decoded)
+
+    end = len(decoded) - stop_hold if stop_hold > 0 else len(decoded)
+    if tools_enabled:
+        tag_idx = decoded.find(_TOOL_TAG, emitted_len)
+        if tag_idx != -1:
+            end = min(end, tag_idx)
+        else:
+            # Hold back trailing characters if they could begin a `<tool_call>` tag.
+            max_prefix = min(len(_TOOL_TAG) - 1, len(decoded) - emitted_len)
+            for k in range(max_prefix, 0, -1):
+                if decoded.endswith(_TOOL_TAG[:k]):
+                    end = min(end, len(decoded) - k)
+                    break
+    return max(emitted_len, end)
+
+
 @app.post("/v1/chat/completions")
 async def chat_completions(request: ChatCompletionRequest):
     if engine is None:
         raise HTTPException(status_code=503, detail="Inference engine not initialized")
 
-    prompt_text = format_qwen_chat(request.messages)
+    try:
+        validate_agent_request_options(request.tools, request.tool_choice, request.response_format)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    tools_enabled = bool(request.tools) and request.tool_choice != "none"
+    prompt_text = format_qwen_chat(
+        request.messages,
+        tools=request.tools,
+        tool_choice=request.tool_choice,
+        response_format=request.response_format,
+    )
     # Tokenize prompt
     if tokenizer is not None:
         prompt_token_ids = tokenizer.encode(prompt_text)
@@ -257,7 +316,20 @@ async def chat_completions(request: ChatCompletionRequest):
 
         output_text = _decode_tokens(_visible_output_tokens(seq))
         output_text, stop_matched = _apply_stop_strings(output_text, stop_strings)
-        finish_reason = "stop" if stop_matched else _finish_reason(seq)
+
+        tool_calls: list[dict[str, Any]] = []
+        msg_content: str | None = output_text
+        if tools_enabled:
+            msg_content, tool_calls = parse_tool_calls(output_text)
+
+        if tool_calls:
+            finish_reason = "tool_calls"
+        else:
+            finish_reason = "stop" if stop_matched else _finish_reason(seq)
+
+        message_payload: dict[str, Any] = {"role": "assistant", "content": msg_content}
+        if tool_calls:
+            message_payload["tool_calls"] = tool_calls
 
         return {
             "id": f"chatcmpl-{seq.request_id}",
@@ -267,7 +339,7 @@ async def chat_completions(request: ChatCompletionRequest):
             "choices": [
                 {
                     "index": 0,
-                    "message": {"role": "assistant", "content": output_text},
+                    "message": message_payload,
                     "finish_reason": finish_reason,
                 }
             ],
@@ -282,6 +354,7 @@ async def chat_completions(request: ChatCompletionRequest):
     async def stream_generator() -> AsyncGenerator[str, None]:
         created_time = int(time.time())
         emitted_text = ""
+        final_decoded = ""
         stop_hold = max((len(s) for s in stop_strings), default=0) - 1
         stop_matched = False
 
@@ -299,10 +372,19 @@ async def chat_completions(request: ChatCompletionRequest):
                             if not finished and decoded.endswith("\ufffd"):
                                 decoded = decoded.rstrip("\ufffd")
                             decoded, stop_matched = _apply_stop_strings(decoded, stop_strings)
-                            safe_end = (
-                                len(decoded)
-                                if (finished or stop_matched or stop_hold <= 0)
-                                else max(len(emitted_text), len(decoded) - stop_hold)
+                            final_decoded = decoded
+                            # While streaming with tools enabled, hold potential `<tool_call>` blocks
+                            # until stream end so structured tool_calls can be cleanly separated.
+                            hold_finished = finished or stop_matched
+                            safe_end = _safe_stream_text_end(
+                                decoded,
+                                len(emitted_text),
+                                stop_hold,
+                                finished=False if (tools_enabled and hold_finished) else hold_finished,
+                                stop_matched=False
+                                if (tools_enabled and hold_finished)
+                                else stop_matched,
+                                tools_enabled=tools_enabled,
                             )
                             delta = decoded[len(emitted_text) : safe_end]
                         if delta or finished or stop_matched:
@@ -329,19 +411,60 @@ async def chat_completions(request: ChatCompletionRequest):
                 if finished or stop_matched:
                     break
 
+            emitted_tool_calls: list[dict[str, Any]] = []
+            if tools_enabled and final_decoded:
+                parsed_content, emitted_tool_calls = parse_tool_calls(final_decoded)
+                if emitted_tool_calls:
+                    if parsed_content and len(parsed_content) > len(emitted_text):
+                        tail_prose = parsed_content[len(emitted_text) :]
+                        emitted_text += tail_prose
+                        yield f"data: {json.dumps({'id': f'chatcmpl-{seq.request_id}', 'object': 'chat.completion.chunk', 'created': created_time, 'model': request.model, 'choices': [{'index': 0, 'delta': {'content': tail_prose}, 'finish_reason': None}]})}\n\n"
+                    tool_deltas = [
+                        {
+                            "index": i,
+                            "id": tc["id"],
+                            "type": "function",
+                            "function": tc["function"],
+                        }
+                        for i, tc in enumerate(emitted_tool_calls)
+                    ]
+                    tc_chunk = {
+                        "id": f"chatcmpl-{seq.request_id}",
+                        "object": "chat.completion.chunk",
+                        "created": created_time,
+                        "model": request.model,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"tool_calls": tool_deltas},
+                                "finish_reason": None,
+                            }
+                        ],
+                    }
+                    yield f"data: {json.dumps(tc_chunk)}\n\n"
+                elif len(final_decoded) > len(emitted_text):
+                    tail = final_decoded[len(emitted_text) :]
+                    emitted_text += tail
+                    yield f"data: {json.dumps({'id': f'chatcmpl-{seq.request_id}', 'object': 'chat.completion.chunk', 'created': created_time, 'model': request.model, 'choices': [{'index': 0, 'delta': {'content': tail}, 'finish_reason': None}]})}\n\n"
+
             if stop_matched:
                 runner.cancel(seq)
 
+            final_reason = (
+                "tool_calls"
+                if emitted_tool_calls
+                else ("stop" if stop_matched else _finish_reason(seq))
+            )
             stop_chunk = {
                 "id": f"chatcmpl-{seq.request_id}",
                 "object": "chat.completion.chunk",
                 "created": created_time,
-                "model": request.model,
+                    "model": request.model,
                 "choices": [
                     {
                         "index": 0,
                         "delta": {},
-                        "finish_reason": "stop" if stop_matched else _finish_reason(seq),
+                        "finish_reason": final_reason,
                     }
                 ],
                 "usage": {

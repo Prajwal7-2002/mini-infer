@@ -323,3 +323,93 @@ def test_chat_completions_stop_string_and_cli_serve_options(monkeypatch):
         "--no-prefix-caching",
     ):
         assert flag in registered_flags
+
+
+def test_chat_completions_agent_messages_and_tool_calls(monkeypatch):
+    import json
+
+    class _ToolTokenizer:
+        eos_token_id = 999
+        unk_token_id = 998
+        _text = '<tool_call>\n{"name": "read_file", "arguments": {"path": "app.py"}}\n</tool_call>'
+
+        def encode(self, text: str) -> list[int]:
+            return [1, 2, 3]
+
+        def convert_tokens_to_ids(self, token: str) -> int:
+            return self.unk_token_id
+
+        def decode(self, token_ids: list[int]) -> str:
+            # Map token IDs 1..len(_text) to slices so streaming works character-by-character.
+            return "".join(self._text[t - 1] for t in token_ids if 1 <= t <= len(self._text))
+
+    tok = _ToolTokenizer()
+    token_seq = list(range(1, len(tok._text) + 1)) + [999]
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Read file",
+                "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+            },
+        }
+    ]
+    agent_messages = [
+        {"role": "user", "content": [{"type": "text", "text": "Read app.py"}]},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_prev",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": '{"path": "a.py"}'},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_prev", "name": "read_file", "content": "pass"},
+    ]
+
+    monkeypatch.setattr(server, "tokenizer", tok)
+    monkeypatch.setattr(server, "engine", _FakeEngine(token_seq))
+    client = TestClient(server.app)
+
+    # Non-streaming returns structured tool_calls and finish_reason="tool_calls"
+    resp = client.post(
+        "/v1/chat/completions",
+        json={"messages": agent_messages, "tools": tools, "max_tokens": 200},
+    )
+    assert resp.status_code == 200
+    choice = resp.json()["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    assert choice["message"]["content"] is None
+    assert choice["message"]["tool_calls"][0]["function"]["name"] == "read_file"
+
+    # Streaming emits delta.tool_calls and final finish_reason="tool_calls"
+    monkeypatch.setattr(server, "engine", _FakeEngine(token_seq))
+    with client.stream(
+        "POST",
+        "/v1/chat/completions",
+        json={"messages": agent_messages, "tools": tools, "max_tokens": 200, "stream": True},
+    ) as stream_resp:
+        assert stream_resp.status_code == 200
+        events = [
+            json.loads(line[6:])
+            for line in stream_resp.iter_lines()
+            if line.startswith("data: ") and line != "data: [DONE]"
+        ]
+    tool_deltas = [e["choices"][0]["delta"].get("tool_calls") for e in events]
+    assert any(tool_deltas)
+    assert events[-1]["choices"][0]["finish_reason"] == "tool_calls"
+
+    # Unsupported response_format fails loudly with HTTP 400
+    bad_resp = client.post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "hi"}],
+            "response_format": {"type": "json_schema"},
+        },
+    )
+    assert bad_resp.status_code == 400
+
