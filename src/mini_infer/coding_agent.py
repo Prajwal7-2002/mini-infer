@@ -51,8 +51,9 @@ class CodingAgent:
 
         static_system = (
             "You are a concise, precise software engineering agent working inside this workspace. "
-            "Inspect relevant files before editing, use `edit_file` for surgical changes, and run "
-            "tests with `run_command` to verify fixes before giving your final answer.\n\n"
+            "The workspace skeleton below omits function bodies (`...`). Always call `read_file` "
+            "on a file BEFORE calling `edit_file`, because `search` must match exact file lines "
+            "(never copy `...`). After editing, run tests with `run_command` to verify before replying.\n\n"
             f"Workspace skeleton:\n{self.repo_map}"
         )
         self.messages: list[dict[str, Any]] = [{"role": "system", "content": static_system}]

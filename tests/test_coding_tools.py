@@ -69,6 +69,11 @@ def test_edit_file_uniqueness_and_confirmation_gate(tmp_path: Path):
     )
     assert "multiple" in dup_err
 
+    miss_err = deny_runner.execute(
+        "edit_file", {"path": "app.py", "search": "def x(): ...", "replace": "y"}
+    )
+    assert "read_file" in miss_err
+
     target.write_text("def val():\n    return 1\n", encoding="utf-8")
     cancelled = deny_runner.execute(
         "edit_file", {"path": "app.py", "search": "return 1", "replace": "return 2"}
@@ -87,6 +92,15 @@ def test_edit_file_uniqueness_and_confirmation_gate(tmp_path: Path):
     )
     assert "Updated" in applied
     assert "return 2" in target.read_text(encoding="utf-8")
+
+    # Line-range edit using start_line / end_line from read_file line numbers
+    target.write_text("line1\nline2\nline3\n", encoding="utf-8")
+    ranged = allow_runner.execute(
+        "edit_file",
+        {"path": "app.py", "start_line": 2, "end_line": 2, "replace": "line2_fixed"},
+    )
+    assert "Updated" in ranged
+    assert target.read_text(encoding="utf-8") == "line1\nline2_fixed\nline3\n"
 
 
 def test_run_command_respects_confirmation_and_cwd(tmp_path: Path):

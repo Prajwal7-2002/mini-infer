@@ -64,7 +64,7 @@ CODING_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "edit_file",
-            "description": "Replace an exact unique text block in an existing workspace file.",
+            "description": "Replace either an exact unique search string or a 1-based line range [start_line, end_line] after reading the file.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -73,9 +73,17 @@ CODING_TOOLS: list[dict[str, Any]] = [
                         "type": "string",
                         "description": "Exact existing text block (unique match)",
                     },
+                    "start_line": {
+                        "type": "integer",
+                        "description": "Optional 1-based start line (use with end_line instead of search)",
+                    },
+                    "end_line": {
+                        "type": "integer",
+                        "description": "Optional 1-based inclusive end line",
+                    },
                     "replace": {"type": "string", "description": "Replacement text block"},
                 },
-                "required": ["path", "search", "replace"],
+                "required": ["path", "replace"],
             },
         },
     },
@@ -227,11 +235,33 @@ class WorkspaceToolRunner:
         if not target.is_file():
             return f"Error: File not found: {args['path']}"
         old_text = target.read_text(encoding="utf-8")
-        search = str(args["search"])
         replace = str(args["replace"])
+
+        if args.get("start_line") is not None and "search" not in args:
+            lines = old_text.splitlines(keepends=True)
+            start = int(args["start_line"])
+            end = int(args.get("end_line", start))
+            if start < 1 or end < start or end > len(lines):
+                return f"Error: Invalid line range {start}..{end} for {self._rel(target)} ({len(lines)} lines)."
+            rep_with_nl = (
+                replace
+                if (not replace or replace.endswith("\n") or not lines[end - 1].endswith("\n"))
+                else f"{replace}\n"
+            )
+            new_text = "".join(lines[: start - 1]) + rep_with_nl + "".join(lines[end:])
+            return self._confirm_and_write(
+                target, old_text, new_text, f"edit_file {self._rel(target)}"
+            )
+
+        if "search" not in args:
+            return "Error: edit_file requires either 'search' or 'start_line'/'end_line'."
+        search = str(args["search"])
         matches = old_text.count(search)
         if matches == 0:
-            return f"Error: search block not found in {self._rel(target)}."
+            return (
+                f"Error: search block not found in {self._rel(target)}. "
+                f"Call read_file on '{self._rel(target)}' to inspect exact lines first."
+            )
         if matches > 1:
             return (
                 f"Error: search block matched multiple ({matches}) locations in "
