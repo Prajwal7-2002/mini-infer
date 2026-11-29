@@ -137,8 +137,16 @@ def test_agent_system_prompt_keeps_static_prefix_first(tmp_path: Path):
 
 
 def test_cli_code_command_registered():
+    import re
+
+    import typer
+
     runner = CliRunner()
     res = runner.invoke(app, ["code", "--help"])
     assert res.exit_code == 0
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", res.stdout)
+    code_cmd = typer.main.get_command(app).commands["code"]
+    registered_flags = {opt for p in code_cmd.params for opt in (p.opts + p.secondary_opts)}
     for flag in ("--model", "--path", "--max-steps", "--kv-cache-dtype", "--yes"):
-        assert flag in res.stdout
+        assert flag in registered_flags
+        assert flag in plain
