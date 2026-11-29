@@ -44,6 +44,19 @@ class ChatCompletionRequest(BaseModel):
     response_format: dict[str, Any] | None = None
 
 
+class CompletionRequest(BaseModel):
+    model_config = {"extra": "ignore"}
+    model: str = "qwen2.5-0.5b"
+    prompt: str | list[str]
+    suffix: str | None = None
+    max_tokens: int = 256
+    temperature: float = 0.0
+    top_p: float = 1.0
+    stream: bool = False
+    stop: str | list[str] | None = None
+    seed: int | None = None
+
+
 app = FastAPI(title="mini-infer", description="Continuous-Batching LLM Inference Server")
 engine: InferenceEngine | None = None
 tokenizer = None
@@ -147,6 +160,37 @@ class _EngineRunner:
                 seq.status = SequenceStatus.FINISHED
         self._wake_event.set()
 
+    def _fail_active_sequences(self, exc: BaseException) -> None:
+        from mini_infer.scheduler.continuous import SequenceStatus
+
+        err_msg = str(exc) or type(exc).__name__
+        err_status = 507 if isinstance(exc, MemoryError) else 500
+        with self._sync_lock:
+            scheduler = getattr(self.engine, "scheduler", None)
+            if scheduler is not None:
+                for s in list(scheduler.running) + list(scheduler.waiting):
+                    s.error = err_msg
+                    s.error_status = err_status
+                    if hasattr(s, "free"):
+                        s.free(scheduler.block_pool)
+                    s.status = SequenceStatus.FINISHED
+                scheduler.running.clear()
+                scheduler.waiting.clear()
+                return
+            seqs = getattr(self.engine, "sequences", None)
+            if seqs is not None:
+                for s in seqs:
+                    if s.status != SequenceStatus.FINISHED:
+                        s.error = err_msg
+                        s.error_status = err_status
+                        s.status = SequenceStatus.FINISHED
+                return
+            seq = getattr(self.engine, "_seq", None)
+            if seq is not None and seq.status != SequenceStatus.FINISHED:
+                seq.error = err_msg
+                seq.error_status = err_status
+                seq.status = SequenceStatus.FINISHED
+
     async def _run(self) -> None:
         while True:
             await self._wake_event.wait()
@@ -154,6 +198,11 @@ class _EngineRunner:
             while self._has_unfinished():
                 try:
                     await asyncio.to_thread(self._step_once)
+                except Exception as exc:
+                    self._fail_active_sequences(exc)
+                    async with self.step_cond:
+                        self.step_cond.notify_all()
+                    break
                 except BaseException as exc:
                     self.last_error = exc
                     async with self.step_cond:
@@ -252,6 +301,76 @@ def _safe_stream_text_end(
     return max(emitted_len, end)
 
 
+def _submit_prompt_request(
+    prompt_text: str,
+    max_tokens: int,
+    temperature: float,
+    top_p: float,
+    stop: str | list[str] | None,
+    seed: int | None,
+    extra_stop_tokens: tuple[str, ...] = ("<|im_end|>",),
+) -> tuple[_EngineRunner, Any, list[str]]:
+    """Tokenize prompt, collect stop IDs, and submit sequence to background runner."""
+    assert engine is not None
+    if tokenizer is not None:
+        prompt_token_ids = tokenizer.encode(prompt_text)
+    else:
+        prompt_token_ids = [ord(c) % 256 for c in prompt_text]
+
+    stop_token_ids: set[int] = set()
+    if tokenizer is not None:
+        if tokenizer.eos_token_id is not None:
+            stop_token_ids.add(tokenizer.eos_token_id)
+        for tok_str in extra_stop_tokens:
+            try:
+                tok_id = tokenizer.convert_tokens_to_ids(tok_str)
+                if isinstance(tok_id, int) and tok_id != tokenizer.unk_token_id:
+                    stop_token_ids.add(tok_id)
+            except Exception:
+                pass
+
+    stop_strings = _normalize_stop_strings(stop)
+    sampling_params = SamplingParams(
+        max_tokens=max_tokens,
+        temperature=temperature,
+        top_p=top_p,
+        stop_token_ids=stop_token_ids,
+        seed=seed,
+    )
+    runner = _get_runner(engine)
+    seq = runner.submit(
+        prompt_token_ids=prompt_token_ids,
+        sampling_params=sampling_params,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        top_p=top_p,
+        stop_token_ids=stop_token_ids,
+    )
+    return runner, seq, stop_strings
+
+
+def _check_seq_error(runner: _EngineRunner, seq: Any, http: bool) -> None:
+    """Raise HTTPException or RuntimeError if sequence or runner failed."""
+    seq_err = getattr(seq, "error", None)
+    if seq_err is not None:
+        if http:
+            raise HTTPException(status_code=getattr(seq, "error_status", 500), detail=seq_err)
+        raise RuntimeError(seq_err)
+    if runner.last_error is not None:
+        if http:
+            raise HTTPException(status_code=500, detail=str(runner.last_error))
+        raise RuntimeError(str(runner.last_error))
+
+
+async def _wait_for_completion(runner: _EngineRunner, seq: Any) -> None:
+    """Wait on background step notifications until a sequence finishes or errors."""
+    async with runner.step_cond:
+        while seq.status.value != "FINISHED":
+            _check_seq_error(runner, seq, http=True)
+            await runner.step_cond.wait()
+        _check_seq_error(runner, seq, http=True)
+
+
 @app.post("/v1/chat/completions")
 async def chat_completions(request: ChatCompletionRequest):
     if engine is None:
@@ -269,50 +388,17 @@ async def chat_completions(request: ChatCompletionRequest):
         tool_choice=request.tool_choice,
         response_format=request.response_format,
     )
-    # Tokenize prompt
-    if tokenizer is not None:
-        prompt_token_ids = tokenizer.encode(prompt_text)
-    else:
-        # Fallback character/dummy tokens for mock testing
-        prompt_token_ids = [ord(c) % 256 for c in prompt_text]
-
-    stop_token_ids = set()
-    if tokenizer is not None:
-        if tokenizer.eos_token_id is not None:
-            stop_token_ids.add(tokenizer.eos_token_id)
-        try:
-            im_end_id = tokenizer.convert_tokens_to_ids("<|im_end|>")
-            if isinstance(im_end_id, int) and im_end_id != tokenizer.unk_token_id:
-                stop_token_ids.add(im_end_id)
-        except Exception:
-            pass
-
-    stop_strings = _normalize_stop_strings(request.stop)
-    sampling_params = SamplingParams(
+    runner, seq, stop_strings = _submit_prompt_request(
+        prompt_text,
         max_tokens=request.max_tokens,
         temperature=request.temperature,
         top_p=request.top_p,
-        stop_token_ids=stop_token_ids,
+        stop=request.stop,
         seed=request.seed,
     )
 
-    runner = _get_runner(engine)
-    seq = runner.submit(
-        prompt_token_ids=prompt_token_ids,
-        sampling_params=sampling_params,
-        max_tokens=request.max_tokens,
-        temperature=request.temperature,
-        top_p=request.top_p,
-        stop_token_ids=stop_token_ids,
-    )
-
     if not request.stream:
-        # Non-streaming: wait for background step loop to finish this sequence
-        async with runner.step_cond:
-            while seq.status.value != "FINISHED":
-                if runner.last_error is not None:
-                    raise HTTPException(status_code=500, detail=str(runner.last_error))
-                await runner.step_cond.wait()
+        await _wait_for_completion(runner, seq)
 
         output_text = _decode_tokens(_visible_output_tokens(seq))
         output_text, stop_matched = _apply_stop_strings(output_text, stop_strings)
@@ -362,8 +448,11 @@ async def chat_completions(request: ChatCompletionRequest):
             while True:
                 async with runner.step_cond:
                     while True:
-                        if runner.last_error is not None:
-                            raise RuntimeError(str(runner.last_error))
+                        _check_seq_error(runner, seq, http=False)
+                        if getattr(seq, "was_preempted", False) and emitted_text:
+                            raise RuntimeError(
+                                "Sequence was preempted mid-stream under KV memory pressure."
+                            )
                         finished = seq.status.value == "FINISHED"
                         visible = _visible_output_tokens(seq)
                         delta = ""
@@ -459,7 +548,7 @@ async def chat_completions(request: ChatCompletionRequest):
                 "id": f"chatcmpl-{seq.request_id}",
                 "object": "chat.completion.chunk",
                 "created": created_time,
-                    "model": request.model,
+                "model": request.model,
                 "choices": [
                     {
                         "index": 0,
@@ -477,6 +566,150 @@ async def chat_completions(request: ChatCompletionRequest):
             yield "data: [DONE]\n\n"
         finally:
             # Reclaim sequence if client disconnects early or stop string matched.
+            runner.cancel(seq)
+
+    return StreamingResponse(stream_generator(), media_type="text/event-stream")
+
+
+@app.post("/v1/completions")
+async def completions(request: CompletionRequest):
+    if engine is None:
+        raise HTTPException(status_code=503, detail="Inference engine not initialized")
+
+    if isinstance(request.prompt, list):
+        if len(request.prompt) != 1:
+            raise HTTPException(
+                status_code=400,
+                detail="Batch prompt arrays with length != 1 are not supported on /v1/completions.",
+            )
+        raw_prompt = request.prompt[0]
+    else:
+        raw_prompt = request.prompt
+
+    prompt_text = (
+        f"<|fim_prefix|>{raw_prompt}<|fim_suffix|>{request.suffix}<|fim_middle|>"
+        if request.suffix is not None
+        else raw_prompt
+    )
+    runner, seq, stop_strings = _submit_prompt_request(
+        prompt_text,
+        max_tokens=request.max_tokens,
+        temperature=request.temperature,
+        top_p=request.top_p,
+        stop=request.stop,
+        seed=request.seed,
+        extra_stop_tokens=("<|im_end|>", "<|endoftext|>", "<|fim_pad|>"),
+    )
+
+    if not request.stream:
+        await _wait_for_completion(runner, seq)
+
+        output_text = _decode_tokens(_visible_output_tokens(seq))
+        output_text, stop_matched = _apply_stop_strings(output_text, stop_strings)
+        finish_reason = "stop" if stop_matched else _finish_reason(seq)
+
+        return {
+            "id": f"cmpl-{seq.request_id}",
+            "object": "text_completion",
+            "created": int(time.time()),
+            "model": request.model,
+            "choices": [
+                {
+                    "index": 0,
+                    "text": output_text,
+                    "logprobs": None,
+                    "finish_reason": finish_reason,
+                }
+            ],
+            "usage": {
+                "prompt_tokens": seq.num_prompt_tokens,
+                "completion_tokens": seq.num_output_tokens,
+                "total_tokens": seq.total_tokens,
+            },
+        }
+
+    async def stream_generator() -> AsyncGenerator[str, None]:
+        created_time = int(time.time())
+        emitted_text = ""
+        stop_hold = max((len(s) for s in stop_strings), default=0) - 1
+        stop_matched = False
+
+        try:
+            while True:
+                async with runner.step_cond:
+                    while True:
+                        _check_seq_error(runner, seq, http=False)
+                        if getattr(seq, "was_preempted", False) and emitted_text:
+                            raise RuntimeError(
+                                "Sequence was preempted mid-stream under KV memory pressure."
+                            )
+                        finished = seq.status.value == "FINISHED"
+                        visible = _visible_output_tokens(seq)
+                        delta = ""
+                        if visible:
+                            decoded = _decode_tokens(visible)
+                            if not finished and decoded.endswith("\ufffd"):
+                                decoded = decoded.rstrip("\ufffd")
+                            decoded, stop_matched = _apply_stop_strings(decoded, stop_strings)
+                            safe_end = _safe_stream_text_end(
+                                decoded,
+                                len(emitted_text),
+                                stop_hold,
+                                finished=finished,
+                                stop_matched=stop_matched,
+                                tools_enabled=False,
+                            )
+                            delta = decoded[len(emitted_text) : safe_end]
+                        if delta or finished or stop_matched:
+                            break
+                        await runner.step_cond.wait()
+
+                if delta:
+                    emitted_text += delta
+                    chunk = {
+                        "id": f"cmpl-{seq.request_id}",
+                        "object": "text_completion",
+                        "created": created_time,
+                        "model": request.model,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "text": delta,
+                                "logprobs": None,
+                                "finish_reason": None,
+                            }
+                        ],
+                    }
+                    yield f"data: {json.dumps(chunk)}\n\n"
+
+                if finished or stop_matched:
+                    break
+
+            if stop_matched:
+                runner.cancel(seq)
+
+            stop_chunk = {
+                "id": f"cmpl-{seq.request_id}",
+                "object": "text_completion",
+                "created": created_time,
+                "model": request.model,
+                "choices": [
+                    {
+                        "index": 0,
+                        "text": "",
+                        "logprobs": None,
+                        "finish_reason": "stop" if stop_matched else _finish_reason(seq),
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": seq.num_prompt_tokens,
+                    "completion_tokens": seq.num_output_tokens,
+                    "total_tokens": seq.total_tokens,
+                },
+            }
+            yield f"data: {json.dumps(stop_chunk)}\n\n"
+            yield "data: [DONE]\n\n"
+        finally:
             runner.cancel(seq)
 
     return StreamingResponse(stream_generator(), media_type="text/event-stream")

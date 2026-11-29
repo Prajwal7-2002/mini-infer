@@ -413,3 +413,124 @@ def test_chat_completions_agent_messages_and_tool_calls(monkeypatch):
     )
     assert bad_resp.status_code == 400
 
+
+def test_completions_and_fim_suffix(monkeypatch):
+    import json
+
+    class _FimTokenizer:
+        eos_token_id = 999
+        unk_token_id = 998
+        last_encoded = ""
+        _tokens = {10: "return ", 11: "x + 1"}
+
+        def encode(self, text: str) -> list[int]:
+            self.last_encoded = text
+            return [1, 2, 3]
+
+        def convert_tokens_to_ids(self, token: str) -> int:
+            return self.unk_token_id
+
+        def decode(self, token_ids: list[int]) -> str:
+            return "".join(self._tokens.get(t, "") for t in token_ids)
+
+    tok = _FimTokenizer()
+    monkeypatch.setattr(server, "tokenizer", tok)
+    monkeypatch.setattr(server, "engine", _FakeEngine([10, 11, 999]))
+    client = TestClient(server.app)
+
+    resp = client.post(
+        "/v1/completions",
+        json={
+            "model": "qwen2.5-coder-1.5b",
+            "prompt": "def inc(x):\n    ",
+            "suffix": "\nprint(inc(2))",
+            "max_tokens": 16,
+        },
+    )
+    assert resp.status_code == 200
+    assert tok.last_encoded == "<|fim_prefix|>def inc(x):\n    <|fim_suffix|>\nprint(inc(2))<|fim_middle|>"
+    data = resp.json()
+    assert data["object"] == "text_completion"
+    assert data["choices"][0]["text"] == "return x + 1"
+    assert data["choices"][0]["finish_reason"] == "stop"
+
+    # Streaming /v1/completions
+    monkeypatch.setattr(server, "engine", _FakeEngine([10, 11, 999]))
+    with client.stream(
+        "POST",
+        "/v1/completions",
+        json={"prompt": "def inc(x):\n    ", "max_tokens": 16, "stream": True},
+    ) as stream_resp:
+        assert stream_resp.status_code == 200
+        events = [
+            json.loads(line[6:])
+            for line in stream_resp.iter_lines()
+            if line.startswith("data: ") and line != "data: [DONE]"
+        ]
+    assert "".join(e["choices"][0].get("text", "") for e in events) == "return x + 1"
+    assert events[-1]["choices"][0]["finish_reason"] == "stop"
+
+
+def test_single_request_memory_error_does_not_poison_runner(monkeypatch):
+    from mini_infer.scheduler.continuous import SequenceStatus
+
+    class _OomThenOkEngine:
+        def __init__(self):
+            self.sequences = []
+            self.counter = 0
+
+        def add_request(self, prompt_token_ids, max_tokens=128, stop_token_ids=None, **kwargs):
+            self.counter += 1
+            seq = _FakeSequence(
+                f"r-{self.counter}", max_tokens=max_tokens, stop_token_ids=stop_token_ids
+            )
+            seq.prompt_token_ids = list(prompt_token_ids)
+            seq.status = SequenceStatus.RUNNING
+            self.sequences.append(seq)
+            return seq
+
+        def step(self):
+            active = [s for s in self.sequences if s.status != SequenceStatus.FINISHED]
+            if not active:
+                return []
+            if any(len(s.prompt_token_ids) > 10 for s in active):
+                raise MemoryError("Paged KV-Cache pool exhausted")
+            out = []
+            for s in active:
+                s.output_token_ids.append(10)
+                if len(s.output_token_ids) >= s.max_tokens:
+                    s.status = SequenceStatus.FINISHED
+                out.append((s, 10))
+            return out
+
+    class _LenTok:
+        eos_token_id = 999
+        unk_token_id = 998
+
+        def encode(self, text: str) -> list[int]:
+            return [1] * (20 if "TOO_LONG" in text else 3)
+
+        def convert_tokens_to_ids(self, token: str) -> int:
+            return self.unk_token_id
+
+        def decode(self, token_ids: list[int]) -> str:
+            return "ok"
+
+    monkeypatch.setattr(server, "tokenizer", _LenTok())
+    monkeypatch.setattr(server, "engine", _OomThenOkEngine())
+    client = TestClient(server.app)
+
+    oom_resp = client.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "TOO_LONG"}], "max_tokens": 2},
+    )
+    assert oom_resp.status_code in (500, 507)
+
+    ok_resp = client.post(
+        "/v1/chat/completions",
+        json={"messages": [{"role": "user", "content": "short"}], "max_tokens": 1},
+    )
+    assert ok_resp.status_code == 200
+    assert ok_resp.json()["choices"][0]["message"]["content"] == "ok"
+
+
