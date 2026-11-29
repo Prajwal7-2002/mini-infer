@@ -15,6 +15,7 @@ class SamplingParams:
         top_k: Top-k tokens to keep (>0). -1 disables top-k filtering.
         min_p: Minimum probability threshold relative to maximum token probability.
         stop_token_ids: Set of token IDs that immediately terminate generation.
+        seed: Optional random seed for reproducible stochastic sampling.
     """
 
     max_tokens: int = 128
@@ -23,6 +24,7 @@ class SamplingParams:
     top_k: int = -1
     min_p: float = 0.0
     stop_token_ids: set[int] = field(default_factory=set)
+    seed: int | None = None
 
     def is_greedy(self) -> bool:
         """Return True if deterministic greedy argmax sampling applies."""
@@ -35,6 +37,7 @@ def sample_next_token(
     top_p: float = 1.0,
     top_k: int = -1,
     min_p: float = 0.0,
+    generator: torch.Generator | None = None,
 ) -> torch.Tensor:
     """Sample the next token id from unnormalized logits.
 
@@ -94,5 +97,5 @@ def sample_next_token(
 
     # 6. Categorical multinomial sampling
     probs = F.softmax(logits, dim=-1)
-    out = torch.multinomial(probs, num_samples=1)
+    out = torch.multinomial(probs, num_samples=1, generator=generator)
     return out.squeeze(0) if is_1d else out

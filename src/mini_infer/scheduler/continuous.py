@@ -23,6 +23,7 @@ class Sequence:
         stop_token_ids: set[int] | None = None,
         request_id: str | None = None,
         sampling_params: SamplingParams | None = None,
+        block_size: int = 16,
     ):
         self.request_id = request_id or str(uuid.uuid4())[:8]
         self.prompt_token_ids = list(prompt_token_ids)
@@ -39,9 +40,22 @@ class Sequence:
             )
 
         self.status = SequenceStatus.WAITING
-        self.block_table = BlockTable(block_size=16)
+        self.block_table = BlockTable(block_size=block_size)
         self.past_key_values = None
         self.prompt_tokens_processed: int = 0
+        self._rng_generator = None
+
+    def get_generator(self, device) -> object | None:
+        """Return a per-sequence seeded torch.Generator when seed is configured."""
+        if self.sampling_params.seed is None:
+            return None
+        if self._rng_generator is None:
+            import torch
+
+            gen = torch.Generator(device=device)
+            gen.manual_seed(self.sampling_params.seed)
+            self._rng_generator = gen
+        return self._rng_generator
 
     @property
     def max_tokens(self) -> int:
@@ -164,10 +178,11 @@ class ContinuousScheduler:
 
         # 2. Check how many new waiting sequences can be admitted
         admitted: list[Sequence] = []
+        bs = self.block_pool.block_size
         while self.waiting and (len(self.running) + len(admitted)) < self.max_batch_size:
             candidate = self.waiting[0]
             # Minimum blocks needed to start chunked prefill
-            blocks_needed = min(2, (candidate.num_prompt_tokens + 15) // 16)
+            blocks_needed = min(2, (candidate.num_prompt_tokens + bs - 1) // bs)
             if not self.block_pool.ensure_free(blocks_needed):
                 # KV pool is full; stop admitting until older requests complete
                 break

@@ -222,68 +222,15 @@ class BlockPool:
         for b_id in block_ids:
             self.free_block(b_id)
 
-    def write_slot(
+    def _write_indexed_kv(
         self,
         layer_idx: int,
-        block_id: int,
-        slot_offset: int,
-        k_slot: torch.Tensor,
-        v_slot: torch.Tensor,
+        block_ids: torch.Tensor | int,
+        offsets: torch.Tensor | int,
+        k_t: torch.Tensor,
+        v_t: torch.Tensor,
     ) -> None:
-        """Write key and value states for a single token slot into physical block pool."""
-        if k_slot.dim() == 3:
-            k_slot = k_slot.squeeze(0)
-            v_slot = v_slot.squeeze(0)
-
-        if self.kv_cache_dtype == "int4":
-            k_packed, k_scale = quantize_and_pack_int4(k_slot)
-            v_packed, v_scale = quantize_and_pack_int4(v_slot)
-            self.key_caches[layer_idx][block_id, :, slot_offset, :] = k_packed
-            self.value_caches[layer_idx][block_id, :, slot_offset, :] = v_packed
-            self.key_scales[layer_idx][block_id, :, slot_offset, :] = k_scale.to(self.dtype)
-            self.value_scales[layer_idx][block_id, :, slot_offset, :] = v_scale.to(self.dtype)
-        elif self.kv_cache_dtype == "fp8":
-            k_q, k_scale = quantize_fp8(k_slot)
-            v_q, v_scale = quantize_fp8(v_slot)
-            self.key_caches[layer_idx][block_id, :, slot_offset, :] = k_q
-            self.value_caches[layer_idx][block_id, :, slot_offset, :] = v_q
-            self.key_scales[layer_idx][block_id, :, slot_offset, :] = k_scale.to(self.dtype)
-            self.value_scales[layer_idx][block_id, :, slot_offset, :] = v_scale.to(self.dtype)
-        elif self.kv_cache_dtype == "int8":
-            k_q, k_scale = quantize_int8(k_slot)
-            v_q, v_scale = quantize_int8(v_slot)
-            self.key_caches[layer_idx][block_id, :, slot_offset, :] = k_q
-            self.value_caches[layer_idx][block_id, :, slot_offset, :] = v_q
-            self.key_scales[layer_idx][block_id, :, slot_offset, :] = k_scale.to(self.dtype)
-            self.value_scales[layer_idx][block_id, :, slot_offset, :] = v_scale.to(self.dtype)
-        else:
-            self.key_caches[layer_idx][block_id, :, slot_offset, :] = k_slot
-            self.value_caches[layer_idx][block_id, :, slot_offset, :] = v_slot
-
-    def write_sequence_kv(
-        self,
-        layer_idx: int,
-        physical_block_ids: list[int],
-        start_token_idx: int,
-        k_seq: torch.Tensor,
-        v_seq: torch.Tensor,
-    ) -> None:
-        """Write a sequence of key and value states into physical block pool."""
-        if k_seq.dim() == 4:
-            k_seq = k_seq.squeeze(0)
-            v_seq = v_seq.squeeze(0)
-        num_tokens = k_seq.shape[1]
-        if num_tokens == 0:
-            return
-        # Vectorized scatter: one indexed copy instead of a Python loop per token.
-        positions = torch.arange(start_token_idx, start_token_idx + num_tokens)
-        table = torch.tensor(physical_block_ids, dtype=torch.long)
-        block_ids = table[positions // self.block_size].to(self.device)
-        offsets = (positions % self.block_size).to(self.device)
-        # [num_kv_heads, T, head_dim] -> [T, num_kv_heads, head_dim], matching the
-        # shape produced by indexing cache[block_ids, :, offsets, :].
-        k_t = k_seq.permute(1, 0, 2)
-        v_t = v_seq.permute(1, 0, 2)
+        """Quantize (when enabled) and store key/value tensors at indexed block/slot coordinates."""
         if self.kv_cache_dtype == "int4":
             k_packed, k_scale = quantize_and_pack_int4(k_t)
             v_packed, v_scale = quantize_and_pack_int4(v_t)
@@ -325,6 +272,101 @@ class BlockPool:
                 self.value_caches[layer_idx].dtype
             )
 
+    def _dequantize_blocks(
+        self,
+        layer_idx: int,
+        block_indices: list[int] | torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Gather and dequantize physical blocks for one layer."""
+        k_blocks = self.key_caches[layer_idx][block_indices]
+        v_blocks = self.value_caches[layer_idx][block_indices]
+        if self.kv_cache_dtype == "int4":
+            k_scales = self.key_scales[layer_idx][block_indices]
+            v_scales = self.value_scales[layer_idx][block_indices]
+            return (
+                unpack_and_dequantize_int4(k_blocks, k_scales, out_dtype=self.dtype),
+                unpack_and_dequantize_int4(v_blocks, v_scales, out_dtype=self.dtype),
+            )
+        if self.kv_cache_dtype == "fp8":
+            k_scales = self.key_scales[layer_idx][block_indices]
+            v_scales = self.value_scales[layer_idx][block_indices]
+            return (
+                dequantize_fp8(k_blocks, k_scales, out_dtype=self.dtype),
+                dequantize_fp8(v_blocks, v_scales, out_dtype=self.dtype),
+            )
+        if self.kv_cache_dtype == "int8":
+            k_scales = self.key_scales[layer_idx][block_indices]
+            v_scales = self.value_scales[layer_idx][block_indices]
+            return (
+                dequantize_int8(k_blocks, k_scales, out_dtype=self.dtype),
+                dequantize_int8(v_blocks, v_scales, out_dtype=self.dtype),
+            )
+        return k_blocks, v_blocks
+
+    def prepare_batched_slot_plan(
+        self, slot_mapping: list[tuple[int, int]]
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Precompute device index tensors once per step for batched slot writes."""
+        block_ids = torch.tensor([b for b, _ in slot_mapping], dtype=torch.long, device=self.device)
+        offsets = torch.tensor([o for _, o in slot_mapping], dtype=torch.long, device=self.device)
+        return block_ids, offsets
+
+    def write_slot(
+        self,
+        layer_idx: int,
+        block_id: int,
+        slot_offset: int,
+        k_slot: torch.Tensor,
+        v_slot: torch.Tensor,
+    ) -> None:
+        """Write key and value states for a single token slot into physical block pool."""
+        if k_slot.dim() == 3:
+            k_slot = k_slot.squeeze(0)
+            v_slot = v_slot.squeeze(0)
+        self._write_indexed_kv(layer_idx, block_id, slot_offset, k_slot, v_slot)
+
+    def write_batched_slots(
+        self,
+        layer_idx: int,
+        slot_mapping: list[tuple[int, int]],
+        k_slots: torch.Tensor,
+        v_slots: torch.Tensor,
+        slot_plan: tuple[torch.Tensor, torch.Tensor] | None = None,
+    ) -> None:
+        """Write one decoded token slot per sequence in a single vectorized scatter."""
+        if not slot_mapping:
+            return
+        block_ids, offsets = (
+            slot_plan if slot_plan is not None else self.prepare_batched_slot_plan(slot_mapping)
+        )
+        self._write_indexed_kv(layer_idx, block_ids, offsets, k_slots, v_slots)
+
+    def write_sequence_kv(
+        self,
+        layer_idx: int,
+        physical_block_ids: list[int],
+        start_token_idx: int,
+        k_seq: torch.Tensor,
+        v_seq: torch.Tensor,
+    ) -> None:
+        """Write a sequence of key and value states into physical block pool."""
+        if k_seq.dim() == 4:
+            k_seq = k_seq.squeeze(0)
+            v_seq = v_seq.squeeze(0)
+        num_tokens = k_seq.shape[1]
+        if num_tokens == 0:
+            return
+        # Vectorized scatter: one indexed copy instead of a Python loop per token.
+        positions = torch.arange(start_token_idx, start_token_idx + num_tokens)
+        table = torch.tensor(physical_block_ids, dtype=torch.long)
+        block_ids = table[positions // self.block_size].to(self.device)
+        offsets = (positions % self.block_size).to(self.device)
+        # [num_kv_heads, T, head_dim] -> [T, num_kv_heads, head_dim], matching the
+        # shape produced by indexing cache[block_ids, :, offsets, :].
+        self._write_indexed_kv(
+            layer_idx, block_ids, offsets, k_seq.permute(1, 0, 2), v_seq.permute(1, 0, 2)
+        )
+
     def read_sequence_kv(
         self,
         layer_idx: int,
@@ -342,26 +384,7 @@ class BlockPool:
 
         num_blocks_needed = (num_tokens + self.block_size - 1) // self.block_size
         needed_block_ids = physical_block_ids[:num_blocks_needed]
-
-        # Extract blocks: [num_blocks_needed, num_kv_heads, block_size, head_dim]
-        k_blocks = self.key_caches[layer_idx][needed_block_ids]
-        v_blocks = self.value_caches[layer_idx][needed_block_ids]
-
-        if self.kv_cache_dtype == "int4":
-            k_scales = self.key_scales[layer_idx][needed_block_ids]
-            v_scales = self.value_scales[layer_idx][needed_block_ids]
-            k_blocks = unpack_and_dequantize_int4(k_blocks, k_scales, out_dtype=self.dtype)
-            v_blocks = unpack_and_dequantize_int4(v_blocks, v_scales, out_dtype=self.dtype)
-        elif self.kv_cache_dtype == "fp8":
-            k_scales = self.key_scales[layer_idx][needed_block_ids]
-            v_scales = self.value_scales[layer_idx][needed_block_ids]
-            k_blocks = dequantize_fp8(k_blocks, k_scales, out_dtype=self.dtype)
-            v_blocks = dequantize_fp8(v_blocks, v_scales, out_dtype=self.dtype)
-        elif self.kv_cache_dtype == "int8":
-            k_scales = self.key_scales[layer_idx][needed_block_ids]
-            v_scales = self.value_scales[layer_idx][needed_block_ids]
-            k_blocks = dequantize_int8(k_blocks, k_scales, out_dtype=self.dtype)
-            v_blocks = dequantize_int8(v_blocks, v_scales, out_dtype=self.dtype)
+        k_blocks, v_blocks = self._dequantize_blocks(layer_idx, needed_block_ids)
 
         # Reshape to [num_kv_heads, total_slots, head_dim]
         n_b = len(needed_block_ids)
@@ -377,43 +400,69 @@ class BlockPool:
         v_out = v_contig[:, :num_tokens, :].unsqueeze(0)
         return k_out, v_out
 
+    def prepare_batched_gather_plan(
+        self,
+        block_tables: list[list[int]],
+        context_lens: list[int],
+    ) -> tuple[torch.Tensor, int, int, torch.Tensor]:
+        """Precompute padded block indices and boolean mask once across all transformer layers."""
+        batch_size = len(block_tables)
+        max_len = max(context_lens) if context_lens else 0
+        if batch_size == 0 or max_len == 0:
+            empty_ids = torch.empty(0, dtype=torch.long, device=self.device)
+            empty_mask = torch.zeros(
+                (batch_size, 1, 1, max_len), device=self.device, dtype=torch.bool
+            )
+            return empty_ids, 0, max_len, empty_mask
+
+        max_blocks = (max_len + self.block_size - 1) // self.block_size
+        padded = [(bt[:max_blocks] + [0] * max(0, max_blocks - len(bt))) for bt in block_tables]
+        flat_block_ids = torch.tensor(padded, dtype=torch.long, device=self.device).reshape(-1)
+        ctx_lens_t = torch.tensor(context_lens, dtype=torch.long, device=self.device)
+        positions = torch.arange(max_len, dtype=torch.long, device=self.device)
+        mask = (positions.unsqueeze(0) < ctx_lens_t.unsqueeze(1)).view(batch_size, 1, 1, max_len)
+        return flat_block_ids, max_blocks, max_len, mask
+
     def gather_batched_paged_kv(
         self,
         layer_idx: int,
         block_tables: list[list[int]],
         context_lens: list[int],
+        plan: tuple[torch.Tensor, int, int, torch.Tensor] | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Gather KV tensors and attention mask for a batch of sequences.
+        """Gather KV tensors and attention mask for a batch of sequences in one vectorized lookup.
 
         Returns:
             k_batch: [B, num_kv_heads, max_len, head_dim]
             v_batch: [B, num_kv_heads, max_len, head_dim]
             mask: [B, 1, 1, max_len] (bool mask where True indicates valid token)
         """
-        B = len(block_tables)
-        max_len = max(context_lens) if context_lens else 1
-
-        k_batch = torch.zeros(
-            (B, self.num_kv_heads, max_len, self.head_dim),
-            device=self.device,
-            dtype=self.dtype,
+        batch_size = len(block_tables)
+        flat_block_ids, max_blocks, max_len, mask = (
+            plan
+            if plan is not None
+            else self.prepare_batched_gather_plan(block_tables, context_lens)
         )
-        v_batch = torch.zeros(
-            (B, self.num_kv_heads, max_len, self.head_dim),
-            device=self.device,
-            dtype=self.dtype,
+        if batch_size == 0 or max_len == 0:
+            empty = torch.empty(
+                (batch_size, self.num_kv_heads, max_len, self.head_dim),
+                device=self.device,
+                dtype=self.dtype,
+            )
+            return empty, empty, mask
+
+        k_blocks, v_blocks = self._dequantize_blocks(layer_idx, flat_block_ids)
+        total_slots = max_blocks * self.block_size
+        k_batch = (
+            k_blocks.view(batch_size, max_blocks, self.num_kv_heads, self.block_size, self.head_dim)
+            .permute(0, 2, 1, 3, 4)
+            .reshape(batch_size, self.num_kv_heads, total_slots, self.head_dim)[:, :, :max_len, :]
         )
-        mask = torch.zeros((B, 1, 1, max_len), device=self.device, dtype=torch.bool)
-
-        for i in range(B):
-            n_tok = context_lens[i]
-            b_ids = block_tables[i]
-            if n_tok > 0 and b_ids:
-                k_seq, v_seq = self.read_sequence_kv(layer_idx, b_ids, n_tok)
-                k_batch[i, :, :n_tok, :] = k_seq[0]
-                v_batch[i, :, :n_tok, :] = v_seq[0]
-                mask[i, 0, 0, :n_tok] = True
-
+        v_batch = (
+            v_blocks.view(batch_size, max_blocks, self.num_kv_heads, self.block_size, self.head_dim)
+            .permute(0, 2, 1, 3, 4)
+            .reshape(batch_size, self.num_kv_heads, total_slots, self.head_dim)[:, :, :max_len, :]
+        )
         return k_batch, v_batch, mask
 
 

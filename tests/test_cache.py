@@ -169,3 +169,76 @@ def test_block_pool_int8_quantization():
     assert k_batch.dtype == torch.float32
     assert k_batch.shape == (1, 2, 1, 8)
     assert mask[0, 0, 0, 0].item() is True
+
+
+@pytest.mark.parametrize("kv_dtype", ["auto", "int8", "fp8", "int4"])
+def test_batched_slot_write_and_vectorized_gather_parity(kv_dtype: str):
+    torch.manual_seed(7)
+    block_size = 8
+    context_lens = [3, 11, 16]
+    tables_a: list[BlockTable] = []
+    tables_b: list[BlockTable] = []
+
+    pool_ref = BlockPool(
+        num_blocks=16,
+        block_size=block_size,
+        num_layers=1,
+        num_kv_heads=2,
+        head_dim=8,
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+        kv_cache_dtype=kv_dtype,
+    )
+    pool_fast = BlockPool(
+        num_blocks=16,
+        block_size=block_size,
+        num_layers=1,
+        num_kv_heads=2,
+        head_dim=8,
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+        kv_cache_dtype=kv_dtype,
+    )
+
+    for _ in context_lens:
+        tables_a.append(BlockTable(block_size=block_size))
+        tables_b.append(BlockTable(block_size=block_size))
+
+    # Populate prefix tokens identically in both pools, then write final step batched vs serial.
+    for seq_idx, n_tok in enumerate(context_lens):
+        for _tok_i in range(n_tok - 1):
+            k_vec = torch.randn(2, 8)
+            v_vec = torch.randn(2, 8)
+            b_ref, o_ref = tables_a[seq_idx].append_slot(pool_ref)
+            b_fast, o_fast = tables_b[seq_idx].append_slot(pool_fast)
+            pool_ref.write_slot(0, b_ref, o_ref, k_vec, v_vec)
+            pool_fast.write_slot(0, b_fast, o_fast, k_vec, v_vec)
+
+    k_last = torch.randn(len(context_lens), 2, 8)
+    v_last = torch.randn(len(context_lens), 2, 8)
+    slot_mapping_fast: list[tuple[int, int]] = []
+    for seq_idx in range(len(context_lens)):
+        b_ref, o_ref = tables_a[seq_idx].append_slot(pool_ref)
+        pool_ref.write_slot(0, b_ref, o_ref, k_last[seq_idx], v_last[seq_idx])
+        slot_mapping_fast.append(tables_b[seq_idx].append_slot(pool_fast))
+
+    pool_fast.write_batched_slots(0, slot_mapping_fast, k_last, v_last)
+
+    plan = pool_fast.prepare_batched_gather_plan(
+        [t.physical_block_ids for t in tables_b], context_lens
+    )
+    k_fast, v_fast, mask_fast = pool_fast.gather_batched_paged_kv(
+        0, [t.physical_block_ids for t in tables_b], context_lens, plan=plan
+    )
+
+    max_len = max(context_lens)
+    assert k_fast.shape == (len(context_lens), 2, max_len, 8)
+    assert mask_fast.shape == (len(context_lens), 1, 1, max_len)
+
+    for seq_idx, n_tok in enumerate(context_lens):
+        k_ref, v_ref = pool_ref.read_sequence_kv(0, tables_a[seq_idx].physical_block_ids, n_tok)
+        assert torch.allclose(k_fast[seq_idx, :, :n_tok, :], k_ref[0], atol=1e-6, rtol=1e-6)
+        assert torch.allclose(v_fast[seq_idx, :, :n_tok, :], v_ref[0], atol=1e-6, rtol=1e-6)
+        assert mask_fast[seq_idx, 0, 0, :n_tok].all().item() is True
+        if n_tok < max_len:
+            assert mask_fast[seq_idx, 0, 0, n_tok:].any().item() is False

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import threading
 import time
 from collections.abc import AsyncGenerator
 
@@ -9,6 +10,7 @@ from pydantic import BaseModel
 
 from mini_infer import __version__
 from mini_infer.engine import InferenceEngine
+from mini_infer.models.sampler import SamplingParams
 
 
 class ChatMessage(BaseModel):
@@ -24,6 +26,8 @@ class ChatCompletionRequest(BaseModel):
     top_p: float = 1.0
     max_tokens: int = 128
     stream: bool = False
+    stop: str | list[str] | None = None
+    seed: int | None = None
 
 
 app = FastAPI(title="mini-infer", description="Continuous-Batching LLM Inference Server")
@@ -76,6 +80,130 @@ def get_engine_lock() -> asyncio.Lock:
     return engine_lock
 
 
+class _EngineRunner:
+    """Single background step loop per (event loop, engine) to avoid per-request polling."""
+
+    def __init__(self, active_engine: InferenceEngine, loop: asyncio.AbstractEventLoop):
+        self.engine = active_engine
+        self.loop = loop
+        self._sync_lock = threading.Lock()
+        self._wake_event = asyncio.Event()
+        self.step_cond = asyncio.Condition()
+        self.last_error: BaseException | None = None
+        self._task: asyncio.Task[None] | None = None
+
+    def _ensure_started(self) -> None:
+        if self._task is None or self._task.done():
+            self.last_error = None
+            self._task = self.loop.create_task(self._run())
+
+    def _has_unfinished(self) -> bool:
+        scheduler = getattr(self.engine, "scheduler", None)
+        if scheduler is not None:
+            return bool(scheduler.has_unfinished_sequences())
+        # Fallback for test doubles that expose `.sequences` instead of `.scheduler`.
+        seqs = getattr(self.engine, "sequences", None)
+        if seqs is not None:
+            return any(s.status.value != "FINISHED" for s in seqs)
+        seq = getattr(self.engine, "_seq", None)
+        return seq is not None and seq.status.value != "FINISHED"
+
+    def _step_once(self) -> None:
+        with self._sync_lock:
+            if self._has_unfinished():
+                self.engine.step()
+
+    def submit(self, **add_kwargs):
+        with self._sync_lock:
+            seq = self.engine.add_request(**add_kwargs)
+        self._ensure_started()
+        self._wake_event.set()
+        return seq
+
+    def cancel(self, seq) -> None:
+        """Mark a sequence finished under the engine lock so GPU/KV slots reclaim immediately."""
+        from mini_infer.scheduler.continuous import SequenceStatus
+
+        with self._sync_lock:
+            if getattr(seq, "status", None) != SequenceStatus.FINISHED:
+                seq.status = SequenceStatus.FINISHED
+        self._wake_event.set()
+
+    async def _run(self) -> None:
+        while True:
+            await self._wake_event.wait()
+            self._wake_event.clear()
+            while self._has_unfinished():
+                try:
+                    await asyncio.to_thread(self._step_once)
+                except BaseException as exc:
+                    self.last_error = exc
+                    async with self.step_cond:
+                        self.step_cond.notify_all()
+                    return
+                async with self.step_cond:
+                    self.step_cond.notify_all()
+                await asyncio.sleep(0)
+
+
+_runner_state: tuple[asyncio.AbstractEventLoop, object, _EngineRunner] | None = None
+
+
+def _get_runner(active_engine: InferenceEngine) -> _EngineRunner:
+    global _runner_state
+    loop = asyncio.get_running_loop()
+    if _runner_state is not None:
+        old_loop, old_engine, old_runner = _runner_state
+        if old_loop is loop and old_engine is active_engine:
+            return old_runner
+        if old_loop is loop and old_runner._task is not None and not old_runner._task.done():
+            old_runner._task.cancel()
+    runner = _EngineRunner(active_engine, loop)
+    _runner_state = (loop, active_engine, runner)
+    return runner
+
+
+def _finish_reason(seq) -> str:
+    """Return OpenAI finish_reason ('stop' for stop-token hit, 'length' otherwise)."""
+    if seq.output_token_ids and seq.output_token_ids[-1] in seq.stop_token_ids:
+        return "stop"
+    return "length"
+
+
+def _visible_output_tokens(seq) -> list[int]:
+    """Return generated tokens excluding a trailing stop token."""
+    tokens = seq.output_token_ids
+    if tokens and tokens[-1] in seq.stop_token_ids:
+        return tokens[:-1]
+    return tokens
+
+
+def _decode_tokens(token_ids: list[int]) -> str:
+    """Decode token IDs using the active tokenizer or character fallback."""
+    if tokenizer is not None:
+        return tokenizer.decode(token_ids)
+    return "".join(chr(t) for t in token_ids)
+
+
+def _normalize_stop_strings(stop: str | list[str] | None) -> list[str]:
+    if stop is None:
+        return []
+    raw = [stop] if isinstance(stop, str) else list(stop)
+    return [s for s in raw if s]
+
+
+def _apply_stop_strings(text: str, stop_strings: list[str]) -> tuple[str, bool]:
+    """Truncate text at the earliest matching stop string, returning (text, matched)."""
+    earliest = len(text)
+    matched = False
+    for s in stop_strings:
+        idx = text.find(s)
+        if idx != -1 and idx < earliest:
+            earliest = idx
+            matched = True
+    return (text[:earliest], True) if matched else (text, False)
+
+
 @app.post("/v1/chat/completions")
 async def chat_completions(request: ChatCompletionRequest):
     if engine is None:
@@ -100,31 +228,36 @@ async def chat_completions(request: ChatCompletionRequest):
         except Exception:
             pass
 
-    seq = engine.add_request(
+    stop_strings = _normalize_stop_strings(request.stop)
+    sampling_params = SamplingParams(
+        max_tokens=request.max_tokens,
+        temperature=request.temperature,
+        top_p=request.top_p,
+        stop_token_ids=stop_token_ids,
+        seed=request.seed,
+    )
+
+    runner = _get_runner(engine)
+    seq = runner.submit(
         prompt_token_ids=prompt_token_ids,
+        sampling_params=sampling_params,
         max_tokens=request.max_tokens,
         temperature=request.temperature,
         top_p=request.top_p,
         stop_token_ids=stop_token_ids,
     )
 
-    lock = get_engine_lock()
-
     if not request.stream:
-        # Non-streaming: step until sequence finishes
-        while seq.status.value != "FINISHED":
-            async with lock:
-                engine.step()
-            await asyncio.sleep(0.001)
+        # Non-streaming: wait for background step loop to finish this sequence
+        async with runner.step_cond:
+            while seq.status.value != "FINISHED":
+                if runner.last_error is not None:
+                    raise HTTPException(status_code=500, detail=str(runner.last_error))
+                await runner.step_cond.wait()
 
-        output_tokens = seq.output_token_ids
-        if output_tokens and output_tokens[-1] in seq.stop_token_ids:
-            output_tokens = output_tokens[:-1]
-
-        if tokenizer is not None:
-            output_text = tokenizer.decode(output_tokens)
-        else:
-            output_text = "".join(chr(t) for t in output_tokens)
+        output_text = _decode_tokens(_visible_output_tokens(seq))
+        output_text, stop_matched = _apply_stop_strings(output_text, stop_strings)
+        finish_reason = "stop" if stop_matched else _finish_reason(seq)
 
         return {
             "id": f"chatcmpl-{seq.request_id}",
@@ -135,7 +268,7 @@ async def chat_completions(request: ChatCompletionRequest):
                 {
                     "index": 0,
                     "message": {"role": "assistant", "content": output_text},
-                    "finish_reason": "stop",
+                    "finish_reason": finish_reason,
                 }
             ],
             "usage": {
@@ -148,55 +281,79 @@ async def chat_completions(request: ChatCompletionRequest):
     # Streaming mode with SSE
     async def stream_generator() -> AsyncGenerator[str, None]:
         created_time = int(time.time())
-        emitted_tokens = 0
+        emitted_text = ""
+        stop_hold = max((len(s) for s in stop_strings), default=0) - 1
+        stop_matched = False
 
-        while seq.status.value != "FINISHED" or emitted_tokens < len(seq.output_token_ids):
-            async with lock:
-                engine.step()
+        try:
+            while True:
+                async with runner.step_cond:
+                    while True:
+                        if runner.last_error is not None:
+                            raise RuntimeError(str(runner.last_error))
+                        finished = seq.status.value == "FINISHED"
+                        visible = _visible_output_tokens(seq)
+                        delta = ""
+                        if visible:
+                            decoded = _decode_tokens(visible)
+                            if not finished and decoded.endswith("\ufffd"):
+                                decoded = decoded.rstrip("\ufffd")
+                            decoded, stop_matched = _apply_stop_strings(decoded, stop_strings)
+                            safe_end = (
+                                len(decoded)
+                                if (finished or stop_matched or stop_hold <= 0)
+                                else max(len(emitted_text), len(decoded) - stop_hold)
+                            )
+                            delta = decoded[len(emitted_text) : safe_end]
+                        if delta or finished or stop_matched:
+                            break
+                        await runner.step_cond.wait()
 
-            while emitted_tokens < len(seq.output_token_ids):
-                token_id = seq.output_token_ids[emitted_tokens]
-                emitted_tokens += 1
-                if token_id in seq.stop_token_ids:
+                if delta:
+                    emitted_text += delta
+                    chunk = {
+                        "id": f"chatcmpl-{seq.request_id}",
+                        "object": "chat.completion.chunk",
+                        "created": created_time,
+                        "model": request.model,
+                        "choices": [
+                            {
+                                "index": 0,
+                                "delta": {"content": delta},
+                                "finish_reason": None,
+                            }
+                        ],
+                    }
+                    yield f"data: {json.dumps(chunk)}\n\n"
+
+                if finished or stop_matched:
                     break
-                token_str = tokenizer.decode([token_id]) if tokenizer else chr(token_id)
 
-                chunk = {
-                    "id": f"chatcmpl-{seq.request_id}",
-                    "object": "chat.completion.chunk",
-                    "created": created_time,
-                    "model": request.model,
-                    "choices": [
-                        {
-                            "index": 0,
-                            "delta": {"content": token_str},
-                            "finish_reason": None,
-                        }
-                    ],
-                }
-                yield f"data: {json.dumps(chunk)}\n\n"
+            if stop_matched:
+                runner.cancel(seq)
 
-            await asyncio.sleep(0.001)
-
-        stop_chunk = {
-            "id": f"chatcmpl-{seq.request_id}",
-            "object": "chat.completion.chunk",
-            "created": created_time,
-            "model": request.model,
-            "choices": [
-                {
-                    "index": 0,
-                    "delta": {},
-                    "finish_reason": "stop",
-                }
-            ],
-            "usage": {
-                "prompt_tokens": seq.num_prompt_tokens,
-                "completion_tokens": seq.num_output_tokens,
-                "total_tokens": seq.total_tokens,
-            },
-        }
-        yield f"data: {json.dumps(stop_chunk)}\n\n"
-        yield "data: [DONE]\n\n"
+            stop_chunk = {
+                "id": f"chatcmpl-{seq.request_id}",
+                "object": "chat.completion.chunk",
+                "created": created_time,
+                "model": request.model,
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {},
+                        "finish_reason": "stop" if stop_matched else _finish_reason(seq),
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": seq.num_prompt_tokens,
+                    "completion_tokens": seq.num_output_tokens,
+                    "total_tokens": seq.total_tokens,
+                },
+            }
+            yield f"data: {json.dumps(stop_chunk)}\n\n"
+            yield "data: [DONE]\n\n"
+        finally:
+            # Reclaim sequence if client disconnects early or stop string matched.
+            runner.cancel(seq)
 
     return StreamingResponse(stream_generator(), media_type="text/event-stream")

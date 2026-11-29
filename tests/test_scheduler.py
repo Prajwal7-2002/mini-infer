@@ -136,3 +136,25 @@ def test_scheduler_preemption():
     assert scheduler.waiting[0].request_id == "S2"
     assert pool.num_free == 2  # S2's blocks freed back to pool
     assert scheduler.preempted_count == 1
+
+
+def test_scheduler_and_sequence_honor_custom_block_size():
+    # Pool with block_size=32 and only 1 free block: a 20-token prompt needs 1 block,
+    # not 2 (as hardcoded block_size=16 would assume).
+    pool = BlockPool(
+        num_blocks=1,
+        block_size=32,
+        num_layers=1,
+        num_kv_heads=1,
+        head_dim=32,
+        device=torch.device("cpu"),
+        dtype=torch.float32,
+    )
+    scheduler = ContinuousScheduler(pool, max_batch_size=2)
+    seq = Sequence(prompt_token_ids=list(range(20)), max_tokens=4, block_size=32, request_id="B32")
+    assert seq.block_table.block_size == 32
+
+    scheduler.add_sequence(seq)
+    prefill, decode = scheduler.schedule()
+    assert [s.request_id for s in prefill] == ["B32"]
+    assert decode == []
