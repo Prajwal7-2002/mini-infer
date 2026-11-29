@@ -125,7 +125,9 @@ def format_qwen_agent_chat(
             sys_text += "\nYou MUST invoke at least one tool using <tool_call>...</tool_call>."
         elif isinstance(tool_choice, dict):
             fn_name = tool_choice["function"]["name"]
-            sys_text += f"\nYou MUST call the `{fn_name}` function using <tool_call>...</tool_call>."
+            sys_text += (
+                f"\nYou MUST call the `{fn_name}` function using <tool_call>...</tool_call>."
+            )
 
     if json_mode:
         sys_text += "\nRespond ONLY with a valid JSON object."
@@ -144,7 +146,7 @@ def format_qwen_agent_chat(
                 t_content = normalize_message_content(messages[idx].get("content"))
                 tool_blocks.append(f"<tool_response>\n{t_content}\n</tool_response>")
                 idx += 1
-            chunks.append(f"<|im_start|>user\n" + "\n".join(tool_blocks) + "<|im_end|>\n")
+            chunks.append("<|im_start|>user\n" + "\n".join(tool_blocks) + "<|im_end|>\n")
             continue
 
         mapped_role = "system" if role == "developer" else role

@@ -20,7 +20,10 @@ CODING_TOOLS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Relative directory path (default '.')"},
+                    "path": {
+                        "type": "string",
+                        "description": "Relative directory path (default '.')",
+                    },
                     "max_entries": {"type": "integer", "description": "Maximum files to list"},
                 },
             },
@@ -66,7 +69,10 @@ CODING_TOOLS: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "Relative file path"},
-                    "search": {"type": "string", "description": "Exact existing text block (unique match)"},
+                    "search": {
+                        "type": "string",
+                        "description": "Exact existing text block (unique match)",
+                    },
                     "replace": {"type": "string", "description": "Replacement text block"},
                 },
                 "required": ["path", "search", "replace"],
@@ -197,7 +203,9 @@ class WorkspaceToolRunner:
         if not target.exists():
             return f"Error: Path not found: {args.get('path', '.')}"
 
-        files = [target] if target.is_file() else sorted(p for p in target.rglob("*") if p.is_file())
+        files = (
+            [target] if target.is_file() else sorted(p for p in target.rglob("*") if p.is_file())
+        )
         hits: list[str] = []
         for p in files:
             if self._is_ignored(p):
@@ -205,7 +213,9 @@ class WorkspaceToolRunner:
             raw = p.read_bytes()
             if b"\x00" in raw:
                 continue
-            for lineno, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), start=1):
+            for lineno, line in enumerate(
+                raw.decode("utf-8", errors="replace").splitlines(), start=1
+            ):
                 if regex.search(line):
                     hits.append(f"{self._rel(p)}:{lineno}: {line.strip()}")
                     if len(hits) >= 60:
@@ -234,7 +244,9 @@ class WorkspaceToolRunner:
         target = self._resolve_path(str(args["path"]))
         old_text = target.read_text(encoding="utf-8") if target.is_file() else ""
         new_text = str(args["content"])
-        return self._confirm_and_write(target, old_text, new_text, f"write_file {self._rel(target)}")
+        return self._confirm_and_write(
+            target, old_text, new_text, f"write_file {self._rel(target)}"
+        )
 
     def _confirm_and_write(self, target: Path, old_text: str, new_text: str, title: str) -> str:
         diff = "".join(

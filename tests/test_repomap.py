@@ -158,4 +158,3 @@ def test_build_repo_map_fences_and_binary_skip(tmp_path: Path):
     assert "```go\n" in map_out
     assert "corrupt.ts" not in map_out
     assert estimate_tokens(map_out) <= 1000
-

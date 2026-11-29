@@ -7,7 +7,14 @@ from mini_infer.coding_tools import CODING_TOOLS, WorkspaceToolRunner
 
 def test_coding_tool_schemas_are_valid_openai_functions():
     names = {t["function"]["name"] for t in CODING_TOOLS}
-    assert names == {"list_files", "read_file", "search_files", "edit_file", "write_file", "run_command"}
+    assert names == {
+        "list_files",
+        "read_file",
+        "search_files",
+        "edit_file",
+        "write_file",
+        "run_command",
+    }
     for tool in CODING_TOOLS:
         assert tool["type"] == "function"
         assert "parameters" in tool["function"]
@@ -15,7 +22,9 @@ def test_coding_tool_schemas_are_valid_openai_functions():
 
 def test_read_list_and_search_within_workspace(tmp_path: Path):
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "math_ops.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    (tmp_path / "src" / "math_ops.py").write_text(
+        "def add(a, b):\n    return a - b\n", encoding="utf-8"
+    )
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "config").write_text("hidden\n", encoding="utf-8")
 
@@ -24,7 +33,9 @@ def test_read_list_and_search_within_workspace(tmp_path: Path):
     assert "src/math_ops.py" in listed
     assert ".git/config" not in listed
 
-    read_out = runner.execute("read_file", {"path": "src/math_ops.py", "start_line": 1, "end_line": 2})
+    read_out = runner.execute(
+        "read_file", {"path": "src/math_ops.py", "start_line": 1, "end_line": 2}
+    )
     assert "1: def add(a, b):" in read_out
     assert "2:     return a - b" in read_out
 
@@ -49,9 +60,13 @@ def test_edit_file_uniqueness_and_confirmation_gate(tmp_path: Path):
     target.write_text("x = 1\nx = 1\n", encoding="utf-8")
 
     previews: list[tuple[str, str]] = []
-    deny_runner = WorkspaceToolRunner(tmp_path, confirm_fn=lambda t, p: previews.append((t, p)) or False)
+    deny_runner = WorkspaceToolRunner(
+        tmp_path, confirm_fn=lambda t, p: previews.append((t, p)) or False
+    )
 
-    dup_err = deny_runner.execute("edit_file", {"path": "app.py", "search": "x = 1", "replace": "x = 2"})
+    dup_err = deny_runner.execute(
+        "edit_file", {"path": "app.py", "search": "x = 1", "replace": "x = 2"}
+    )
     assert "multiple" in dup_err
 
     target.write_text("def val():\n    return 1\n", encoding="utf-8")
@@ -60,7 +75,11 @@ def test_edit_file_uniqueness_and_confirmation_gate(tmp_path: Path):
     )
     assert "Cancelled" in cancelled
     assert "return 1" in target.read_text(encoding="utf-8")
-    assert len(previews) == 1 and "-    return 1" in previews[0][1] and "+    return 2" in previews[0][1]
+    assert (
+        len(previews) == 1
+        and "-    return 1" in previews[0][1]
+        and "+    return 2" in previews[0][1]
+    )
 
     allow_runner = WorkspaceToolRunner(tmp_path, confirm_fn=lambda *_: True)
     applied = allow_runner.execute(
@@ -77,7 +96,7 @@ def test_run_command_respects_confirmation_and_cwd(tmp_path: Path):
 
     allow_runner = WorkspaceToolRunner(tmp_path, confirm_fn=lambda *_: True)
     ok = allow_runner.execute(
-        "run_command", {"command": "python -c \"import pathlib; print(pathlib.Path.cwd().name)\""}
+        "run_command", {"command": 'python -c "import pathlib; print(pathlib.Path.cwd().name)"'}
     )
     assert "exit_code=0" in ok
     assert tmp_path.name in ok

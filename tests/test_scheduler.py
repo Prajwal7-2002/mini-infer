@@ -183,4 +183,3 @@ def test_preemption_after_output_marks_was_preempted():
 
     assert seq_no_out.was_preempted is False
     assert seq_with_out.was_preempted is True
-

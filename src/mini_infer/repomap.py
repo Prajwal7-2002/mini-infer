@@ -47,7 +47,9 @@ _LANG_DECL_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
             r"^\s*(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?"
             r"(?:function\*?|class|interface|type|enum)\b.*"
         ),
-        re.compile(r"^\s*(?:(?:public|private|protected|static|async)\s+)*[A-Za-z_]\w*\s*\([^;{}]*\)(?:\s*:\s*[^\{;]+)?\s*\{?\s*$"),
+        re.compile(
+            r"^\s*(?:(?:public|private|protected|static|async)\s+)*[A-Za-z_]\w*\s*\([^;{}]*\)(?:\s*:\s*[^\{;]+)?\s*\{?\s*$"
+        ),
     ),
     "rust": (
         re.compile(
@@ -55,12 +57,12 @@ _LANG_DECL_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
             r"(?:fn|struct|enum|trait|impl|type|mod)\b.*"
         ),
     ),
-    "go": (
-        re.compile(r"^\s*(?:func|type)\b.*"),
-    ),
+    "go": (re.compile(r"^\s*(?:func|type)\b.*"),),
     "cpp": (
         re.compile(r"^\s*(?:template\s*<[^>]+>\s*)?(?:class|struct|enum|namespace)\b.*"),
-        re.compile(r"^\s*[A-Za-z_][\w:<>\*&\s]+\s+~?[A-Za-z_]\w*\s*\([^;{}]*\)\s*(?:const|override|noexcept)?\s*[{;]\s*$"),
+        re.compile(
+            r"^\s*[A-Za-z_][\w:<>\*&\s]+\s+~?[A-Za-z_]\w*\s*\([^;{}]*\)\s*(?:const|override|noexcept)?\s*[{;]\s*$"
+        ),
     ),
 }
 _LANG_DECL_PATTERNS["tsx"] = _LANG_DECL_PATTERNS["ts"]

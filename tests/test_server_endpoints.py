@@ -448,7 +448,10 @@ def test_completions_and_fim_suffix(monkeypatch):
         },
     )
     assert resp.status_code == 200
-    assert tok.last_encoded == "<|fim_prefix|>def inc(x):\n    <|fim_suffix|>\nprint(inc(2))<|fim_middle|>"
+    assert (
+        tok.last_encoded
+        == "<|fim_prefix|>def inc(x):\n    <|fim_suffix|>\nprint(inc(2))<|fim_middle|>"
+    )
     data = resp.json()
     assert data["object"] == "text_completion"
     assert data["choices"][0]["text"] == "return x + 1"
@@ -532,5 +535,3 @@ def test_single_request_memory_error_does_not_poison_runner(monkeypatch):
     )
     assert ok_resp.status_code == 200
     assert ok_resp.json()["choices"][0]["message"]["content"] == "ok"
-
-

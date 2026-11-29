@@ -3,7 +3,6 @@ import json
 import threading
 import time
 from collections.abc import AsyncGenerator
-
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -469,7 +468,9 @@ async def chat_completions(request: ChatCompletionRequest):
                                 decoded,
                                 len(emitted_text),
                                 stop_hold,
-                                finished=False if (tools_enabled and hold_finished) else hold_finished,
+                                finished=False
+                                if (tools_enabled and hold_finished)
+                                else hold_finished,
                                 stop_matched=False
                                 if (tools_enabled and hold_finished)
                                 else stop_matched,

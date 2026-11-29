@@ -54,7 +54,9 @@ def test_format_qwen_agent_chat_with_tools_and_tool_turns():
     prompt = format_qwen_agent_chat(messages, tools=tools, tool_choice="auto")
     assert "<tools>" in prompt
     assert '"name": "read_file"' in prompt
-    assert '<tool_call>\n{"name": "read_file", "arguments": {"path": "a.py"}}\n</tool_call>' in prompt
+    assert (
+        '<tool_call>\n{"name": "read_file", "arguments": {"path": "a.py"}}\n</tool_call>' in prompt
+    )
     assert "<tool_response>\nprint(1)\n</tool_response>" in prompt
     assert prompt.endswith("<|im_start|>assistant\n")
 
