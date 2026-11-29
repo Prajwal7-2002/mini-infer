@@ -142,21 +142,31 @@ def repomap(
     output: str | None = typer.Option(
         None, "--output", "-o", help="Optional output markdown file path"
     ),
+    ext: str | None = typer.Option(
+        None,
+        "--ext",
+        help="Comma-separated extensions (e.g. .py,.ts,.rs); defaults to multi-language code extensions",
+    ),
 ):
-    """Generate an AST-based repository map skeleton for LLM coding prompts."""
+    """Generate an AST/signature repository map skeleton for LLM coding prompts."""
     from pathlib import Path
 
-    from mini_infer.repomap import build_repo_map, estimate_tokens
+    from mini_infer.repomap import DEFAULT_CODE_EXTENSIONS, build_repo_map, estimate_tokens
 
     target_path = Path(path)
     if not target_path.exists():
         console.print(f"[bold red]Error:[/bold red] Path '{path}' does not exist.")
         raise typer.Exit(1)
 
+    extensions = (
+        tuple(e.strip() if e.strip().startswith(".") else f".{e.strip()}" for e in ext.split(",") if e.strip())
+        if ext
+        else DEFAULT_CODE_EXTENSIONS
+    )
     console.print(
         f"Indexing repository AST for [cyan]{target_path.resolve()}[/cyan] (budget: {max_tokens} tokens)..."
     )
-    skeleton = build_repo_map(target_path, max_tokens=max_tokens)
+    skeleton = build_repo_map(target_path, max_tokens=max_tokens, file_extensions=extensions)
     est = estimate_tokens(skeleton)
     console.print(f"[bold green]Repo map generated:[/bold green] ~{est} tokens")
 
