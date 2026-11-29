@@ -307,9 +307,16 @@ def test_chat_completions_stop_string_and_cli_serve_options(monkeypatch):
     assert events[-1]["choices"][0]["finish_reason"] == "stop"
     assert server.engine._seq.status.value == "FINISHED"
 
+    import re
+
     runner = CliRunner()
-    help_res = runner.invoke(app, ["serve", "--help"], env={"COLUMNS": "200", "NO_COLOR": "1"})
+    help_res = runner.invoke(
+        app,
+        ["serve", "--help"],
+        env={"COLUMNS": "200", "NO_COLOR": "1", "TERM": "dumb"},
+    )
     assert help_res.exit_code == 0
+    plain_help = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", help_res.output)
     for flag in (
         "--draft-model",
         "--speculative-k",
@@ -317,4 +324,4 @@ def test_chat_completions_stop_string_and_cli_serve_options(monkeypatch):
         "--chunked-prefill-size",
         "--no-prefix-caching",
     ):
-        assert flag in help_res.output
+        assert flag in plain_help
