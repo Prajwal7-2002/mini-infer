@@ -62,6 +62,34 @@ class CodingAgent:
             f"Workspace skeleton:\n{self.repo_map}"
         )
         self.messages: list[dict[str, Any]] = [{"role": "system", "content": static_system}]
+        # (path, start_line, end_line) -> file content when it was last read
+        self._reads_seen: dict[tuple[str, Any, Any], str] = {}
+
+    def _repeat_read_hint(self, fn_name: str, args: dict[str, Any]) -> str | None:
+        """Answer a repeated, unchanged `read_file` with a nudge to edit instead of re-reading.
+
+        Measured on Qwen2.5-Coder-1.5B: after reading the file once it kept re-reading it
+        until the step limit and never edited. Returns None when the call should run normally.
+        """
+        if fn_name != "read_file" or "path" not in args:
+            return None
+        try:
+            target = self.tool_runner._resolve_path(str(args["path"]))
+            content = target.read_text(encoding="utf-8") if target.is_file() else None
+        except Exception:
+            return None
+        if content is None:
+            return None
+        key = (target.as_posix(), args.get("start_line"), args.get("end_line"))
+        if self._reads_seen.get(key) == content:
+            return (
+                f"You already read {args['path']} above and it has not changed since. Do not "
+                "read it again. Fix the code now with edit_file: pass path, start_line and "
+                "end_line (line numbers from the read_file output above) and replace (the "
+                "corrected lines)."
+            )
+        self._reads_seen[key] = content
+        return None
 
     def _stop_token_ids(self) -> set[int]:
         stops: set[int] = set()
@@ -171,7 +199,9 @@ class CodingAgent:
                     parsed_args = json.loads(raw_args) if raw_args else {}
                     if not isinstance(parsed_args, dict):
                         raise ValueError("Tool arguments must decode to a JSON object.")
-                    observation = self.tool_runner.execute(fn_name, parsed_args)
+                    observation = self._repeat_read_hint(fn_name, parsed_args)
+                    if observation is None:
+                        observation = self.tool_runner.execute(fn_name, parsed_args)
                 except Exception as exc:
                     parsed_args = {}
                     observation = f"Error parsing arguments for '{fn_name}': {exc}"

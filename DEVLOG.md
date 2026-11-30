@@ -111,3 +111,19 @@ matched the Hugging Face reference for 0/40 tokens and ignored the system prompt
 - Tests: fenced/bare JSON calls, unoffered tool names stay text, ordinary JSON stays text, unknown-tool
   feedback loop. 108 tests.
 
+
+## 2026-11-30: Agent loop: answer a repeated, unchanged read with an edit hint
+
+- Problem (2026-11-29 eval): `Qwen2.5-Coder-1.5B-Instruct` read the file, then re-read it until the
+  6-step limit and never edited.
+- Change: `CodingAgent` remembers each `read_file` (path + line range + file content). A repeat of the same
+  read on an unchanged file is not run again; the tool result says the file was already read and asks for
+  `edit_file` with `start_line`/`end_line`. After an edit the file changes, so reading it again works normally.
+- Measured (same eval, RTX 3050 6 GB laptop, AC power, int8 KV, 512 blocks, max 6 steps), Coder 1.5B:
+  still **0/3**, but it now edits in 2 of 3 tasks instead of never. The edits are wrong:
+  - `bugfix_clamp`: read, re-read (hint), then edited line 2 to `... x + 1)) + 1` (adds a second bug, and
+    the replacement lost its indentation).
+  - `fix_split_pair`: read only line 1, hint, then `edit_file` with both `search: "key:value"` (not in the
+    file) and a line range; the exact-search path won and failed.
+  - `add_reset_method`: passed the tool's JSON schema as `read_file` arguments three times (`KeyError: 'path'`).
+  Result file: `benchmarks/coding_agent_eval_qwen_coder1.5b.json`.
