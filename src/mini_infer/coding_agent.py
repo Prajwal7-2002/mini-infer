@@ -17,6 +17,9 @@ from mini_infer.tool_protocol import (
     unknown_tool_name,
 )
 
+# Tail of the up-front test output kept in the task prompt
+_TEST_OUTPUT_CHARS = 1500
+
 
 @dataclass
 class AgentTurnResult:
@@ -42,6 +45,7 @@ class CodingAgent:
         repomap_tokens: int = 1200,
         auto_approve: bool = False,
         confirm_fn: Callable[[str, str], bool] | None = None,
+        test_cmd: str | None = None,
     ):
         self.engine = engine
         self.tokenizer = tokenizer
@@ -49,6 +53,7 @@ class CodingAgent:
         self.memory_engine = memory_engine
         self.max_steps = max(1, max_steps)
         self.max_tokens = max_tokens
+        self.test_cmd = test_cmd
         self.repo_map = build_repo_map(self.workspace, max_tokens=repomap_tokens)
 
         effective_confirm = (lambda _t, _p: True) if auto_approve else confirm_fn
@@ -146,6 +151,15 @@ class CodingAgent:
             if mem_block:
                 # Place dynamic memory after static system/repomap so prefix cache hits across steps.
                 user_content = f"{mem_block}\n{task}"
+
+        if self.test_cmd:
+            # Show the failing test output up front so the model starts from the real error
+            # instead of guessing which file and line are wrong.
+            test_out = self.tool_runner.execute("run_command", {"command": self.test_cmd})
+            user_content += (
+                f"\n\nOutput of `{self.test_cmd}` before any change:\n"
+                f"{test_out[-_TEST_OUTPUT_CHARS:]}"
+            )
 
         self.messages.append({"role": "user", "content": user_content})
         tool_calls_made = 0

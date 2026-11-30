@@ -617,6 +617,11 @@ def code(
     memory: bool = typer.Option(
         True, "--memory/--no-memory", help="Enable persistent Agent Memory recall"
     ),
+    test_cmd: str | None = typer.Option(
+        None,
+        "--test-cmd",
+        help="Command run before each task (e.g. 'pytest -q'); its output is added to the task",
+    ),
 ):
     """Autonomous terminal coding agent with workspace-confined tools and diff approval."""
     from pathlib import Path
@@ -672,6 +677,7 @@ def code(
         max_tokens=max_tokens,
         auto_approve=yes,
         confirm_fn=_confirm_action,
+        test_cmd=test_cmd,
     )
 
     def _run_one(prompt_task: str) -> None:

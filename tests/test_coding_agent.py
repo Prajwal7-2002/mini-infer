@@ -194,3 +194,26 @@ def test_agent_answers_a_repeated_unchanged_read_with_an_edit_hint(tmp_path: Pat
     # after the edit the file changed, so reading it again runs normally
     assert "2:     return a * b" in tool_obs[3]
     assert result.tool_calls_made == 4 and not result.hit_max_steps
+
+
+def test_agent_puts_test_output_in_the_task_prompt(tmp_path: Path):
+    (tmp_path / "calc.py").write_text("def mul(a, b):\n    return a + b\n", encoding="utf-8")
+    tok = _ScriptedTok(["Done."])
+    agent = CodingAgent(
+        engine=_ScriptedEngine(tok),
+        tokenizer=tok,
+        workspace=tmp_path,
+        auto_approve=True,
+        test_cmd="echo FAILED test_calc.py::test_mul",
+    )
+    agent.run_task("Fix mul in calc.py")
+    task_msg = next(m["content"] for m in agent.messages if m["role"] == "user")
+    assert task_msg.startswith("Fix mul in calc.py")
+    assert "before any change" in task_msg and "FAILED test_calc.py::test_mul" in task_msg
+    # without test_cmd nothing runs
+    tok2 = _ScriptedTok(["Done."])
+    agent2 = CodingAgent(
+        engine=_ScriptedEngine(tok2), tokenizer=tok2, workspace=tmp_path, auto_approve=True
+    )
+    agent2.run_task("Fix mul in calc.py")
+    assert agent2.messages[1]["content"] == "Fix mul in calc.py"

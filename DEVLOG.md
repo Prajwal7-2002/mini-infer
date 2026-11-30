@@ -127,3 +127,20 @@ matched the Hugging Face reference for 0/40 tokens and ignored the system prompt
     file) and a line range; the exact-search path won and failed.
   - `add_reset_method`: passed the tool's JSON schema as `read_file` arguments three times (`KeyError: 'path'`).
   Result file: `benchmarks/coding_agent_eval_qwen_coder1.5b.json`.
+
+## 2026-11-30: Agent loop: run the tests first and put the failure in the task
+
+- Change: `CodingAgent(test_cmd=...)` / `mini-infer code --test-cmd "python -m pytest -q"` runs the command
+  once before the task and appends the tail of its output (up to 1,500 chars) to the task message, so the
+  model starts from the real failure. The eval now does this by default (`--no-test-first` turns it off;
+  the result file records `test_first`).
+- Eval fix found on the way: the agent's own `run_command("pytest -q")` failed with "'pytest' is not
+  recognized" because the venv was not on PATH inside the eval. The eval now puts its Python's directory
+  on PATH. A first try passed the full `...\.venv\Scripts\python.exe` path as the test command; the model
+  then tried to `read_file` that path three times, so the command shown is now `python -m pytest -q`.
+- Measured (same setup as the previous entry), Coder 1.5B: still **0/3**. All three tasks now read the right
+  file and attempt an edit:
+  - `bugfix_clamp`: same wrong edit as before (`... x + 1)) + 1`), made twice.
+  - `add_reset_method`: `search: "self.value"` matches 3 places, refused twice.
+  - `fix_split_pair`: `search` copied from the test file (`url:http://127.0.0.1:8000`), not found in `kv.py`.
+  Result file: `benchmarks/coding_agent_eval_qwen_coder1.5b.json`.

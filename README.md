@@ -451,6 +451,9 @@ Run an interactive or single-task coding loop directly inside a repository with 
 # Single task (asks confirmation before writing or running tests)
 mini-infer code "Fix the failing unit test in tests/test_ops.py" -p . --model Qwen/Qwen2.5-Coder-1.5B-Instruct --kv-cache-dtype int8
 
+# Run the tests first and give their output to the agent with the task
+mini-infer code "Fix the failing test" -p . --test-cmd "python -m pytest -q"
+
 # Interactive coding loop
 mini-infer code -p . --kv-cache-dtype int8
 ```
