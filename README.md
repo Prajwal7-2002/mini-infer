@@ -18,13 +18,13 @@ A minimal, educational, and high-performance **continuous-batching LLM inference
 
 Most developers only know how to *call* an inference engine (`ollama run` or `vllm serve`). The actual systems algorithms—how tensors are paged in VRAM to eliminate fragmentation, how continuous batching schedules requests at the iteration level, how prefix caching avoids redundant prefills, and how speculative decoding generates multiple tokens per forward pass—are locked behind tens of thousands of lines of complex C++/CUDA.
 
-**mini-infer** implements these exact production algorithms in **pure, readable, testable Python/PyTorch** designed to run on a single consumer GPU (such as an entry-level 6 GB laptop GPU or a free Kaggle T4), with **zero C++ compiler or CMake toolchain required**.
+**mini-infer** implements these exact production algorithms in **pure, readable, testable Python/PyTorch** designed to run on a single consumer GPU (such as an entry-level 6 GB laptop GPU or a free Kaggle T4), with **no C++ compiler or CMake toolchain required**.
 
 > [!IMPORTANT]
 > **Our Mission**: *Safe, secure, and optimized for every machine.*  
-> We believe high-performance LLM systems should not require \$10,000 enterprise GPUs, cloud API subscriptions, or opaque proprietary silos. `mini-infer` democratizes modern serving systems, empowering every developer to run autonomous AI agents and personal LLMs 100% privately, securely, and free of cost on everyday hardware.
+> Goal: let developers run and study LLM serving on hardware they already own, without cloud API subscriptions or closed engines.
 
-> 🌐 **Interactive Web Studio Live:** Simulate PagedAttention GPU memory pools, radix tree prefix caching, and speculative decoding directly in your browser with zero cold start: [**huggingface.co/spaces/prajwalpujari16/mini-infer**](https://huggingface.co/spaces/prajwalpujari16/mini-infer)
+> 🌐 **Interactive Web Studio Live:** Simulate PagedAttention GPU memory pools, radix tree prefix caching, and speculative decoding directly in your browser: [**huggingface.co/spaces/prajwalpujari16/mini-infer**](https://huggingface.co/spaces/prajwalpujari16/mini-infer)
 
 ---
 
@@ -47,8 +47,8 @@ Most developers only know how to *call* an inference engine (`ollama run` or `vl
 │  ┌────────────────────────────────────────────────────────────────────────────┐  │
 │  │                        Paged KV-Cache Memory Manager                       │  │
 │  │  - Fixed Physical Block Pool (16 tokens/block in pre-allocated GPU VRAM)   │  │
-│  │  - Virtual-to-Physical Block Table per request (zero fragmentation)        │  │
-│  │  - Radix / Prefix Cache (zero recompute for shared system prompts)         │  │
+│  │  - Virtual-to-Physical Block Table per request (no external fragmentation) │  │
+│  │  - Radix / Prefix Cache (shared prompt prefixes are not recomputed)        │  │
 │  └──────────────────────────────────────────────┬─────────────────────────────┘  │
 │                                                 │                                │
 │                                                 ▼                                │
@@ -217,7 +217,7 @@ mini-infer repomap ./src --max-tokens 1000
 mini-infer repomap ./src --max-tokens 1000 -o repo_context.md
 ```
 
-### Option A: Fastest Zero-Config Way (`mini-infer chat`)
+### Option A: Quickest Way (`mini-infer chat`)
 If you want to immediately ask questions about your code without configuring VS Code or API keys:
 ```bash
 # In any project directory (with repo context and persistent Agent Memory active):
@@ -252,7 +252,7 @@ Because `mini-infer serve` exposes standard OpenAI endpoints (`http://127.0.0.1:
      aider --model openai/Qwen/Qwen2.5-Coder-1.5B-Instruct
      ```
 
-### 💡 Zero-File-Selection Prompting (Direct Natural Language)
+### 💡 Prompting Without Selecting Files
 You do **not** need to manually copy-paste file contents or type `@filename.py`:
 * **In `mini-infer chat -c ./src`**: Because `-c` injects the whole AST skeleton, just type:
   `> Add a GET /metrics endpoint returning server uptime`
@@ -271,7 +271,7 @@ You do **not** need to manually copy-paste file contents or type `@filename.py`:
 * **INT8 KV Cache (`--kv-cache-dtype int8`)**: Drops memory for 8,192 tokens from **96.0 MB down to 49.5 MB (-48.4%)**.
 * **Radix Prefix Caching**: The 1,000-token repository skeleton stays resident in GPU memory across turns. Follow-up prompts reuse the cached prefix, so only the new question is prefilled (see measured numbers below).
 
-### 🔬 Real-World Empirical Proof: Synthesizing Code for [EdgeSLM](https://github.com/Prajwal7-2002/EdgeSLM)
+### 🔬 Example Run: Synthesizing Code for [EdgeSLM](https://github.com/Prajwal7-2002/EdgeSLM)
 Evaluated on an **NVIDIA GeForce RTX 3050 6GB Laptop GPU** running against `EdgeSLM/src` (15 subdirectories):
 * **AST Parsing**: Parsed entire repository in **82.38 ms** into a **961-token** typed skeleton.
 * **KV-Cache Footprint**: 8,192 token pool compressed from **96.00 MB down to 49.50 MB (-48.4%)**.
@@ -306,7 +306,7 @@ uv run python scripts/test_real_repo.py path/to/any/repo/src
 Standard PyTorch caches allocate contiguous tensors for each sequence up to `max_seq_len`. This causes **over 60% memory waste** due to internal and external VRAM fragmentation.
 * `mini-infer` divides KV-cache memory into a fixed pool of **16-token physical blocks** (`BlockAllocator`).
 * Each request maintains a dynamic `BlockTable` mapping logical token positions to non-contiguous physical blocks on the GPU.
-* Allows dynamically growing and shrinking memory with zero reallocation bubbles.
+* Allows dynamically growing and shrinking memory without reallocating the cache.
 
 ### 2. True Continuous Batching (Iteration-Level Scheduling)
 Traditional batching evaluates all requests together until the longest one completes, leaving GPU compute units idle during short completions.
@@ -319,7 +319,7 @@ Repeated system prompts (e.g., `"You are a helpful coding assistant..."`) waste 
 * Completed 16-token blocks are cryptographically hashed and indexed in a prefix cache table.
 * Incoming requests sharing common prefixes match these block hashes and skip prefill for those blocks; only the uncached suffix is computed. Measured TTFT drops 2.2× for a ~935-token prompt and 7× for a ~3,000-token prompt on an RTX 3050 (see above).
 
-### 4. Speculative Decoding with Zero Distribution Drift
+### 4. Speculative Decoding (Same Output Distribution as the Target Model)
 Autoregressive decoding is memory-bandwidth bound on single tokens.
 * `mini-infer` runs a lightweight **0.5B draft model** proposing $K=3$ candidate tokens.
 * A larger **1.5B target model** verifies all $K$ candidates in a **single parallel forward pass**.
@@ -329,7 +329,7 @@ Autoregressive decoding is memory-bandwidth bound on single tokens.
 Autoregressive decode is strictly memory-bandwidth bound: each generated token must stream the entire weight matrix through the memory bus ($I = 2 / \text{bytes\_per\_param}$ FLOPs/byte).
 * `mini-infer` integrates directly with [`quantbench-engine`](https://pypi.org/project/quantbench-engine/) for on-the-fly sub-byte layer replacement.
 * **Vectorized INT4 Nibble Packing**: Packs weights into `uint8` byte buffers (2 weights/byte) with blockwise scaling (`group_size=64`). Compresses Qwen2.5-1.5B linear projections from 3.08 GB down to **0.84 GB (~3.7× compression)**.
-* **INT8 Absmax**: 8-bit signed integer representation with per-channel scales, cutting VRAM by ~50% with near-zero perplexity loss.
+* **INT8 Absmax**: 8-bit signed integer representation with per-channel scales, halving weight memory with a small perplexity change (Qwen2.5-0.5B: 5.78 → 5.79, measured in [quantbench](https://github.com/Prajwal7-2002/quantbench#-measured-on-a-real-model-read-this-first)).
 * **BitNet 1.58b Ternary**: 2-bit offset-binary packed buffers for ternary weights $\{-1, 0, +1\}$ with mean absolute scaling $\gamma = \text{mean}(|W|)$, dropping Qwen2.5-1.5B down to **0.48 GB**.
 * **Ampere 2:4 Structured Sparsity**: Enforces 50% sparsity with 2-bit index metadata nibbles, unlocking massive VRAM headroom for larger Paged KV-cache block pools on consumer GPUs.
 
@@ -355,7 +355,7 @@ Burst prompt arrivals can starve active decode sequences and cause high Inter-To
 To double available context token capacity on consumer GPUs without losing precision, `mini-infer` supports dynamic INT8 KV caching:
 * **Per-Token Dynamic Scaling**: Quantizes cached Key and Value tensors to 1-byte `torch.int8` with per-token scale factors.
 * **50% KV Footprint Reduction**: Drops KV DRAM storage from 12.3 KB/tok down to ~6.2 KB/tok.
-* **Zero Compiler Dependencies**: Runs purely in PyTorch SDPA on CUDA, Apple MPS, and CPU.
+* **No Compiler Dependencies**: Runs purely in PyTorch SDPA on CUDA, Apple MPS, and CPU.
 
 ### 9. AST Repo-Map Generator for Large Codebases (v0.2.2)
 To code on large repositories without exceeding context limits or losing context, use `mini-infer repomap` to extract an AST outline (classes, typed signatures, exports) into a token-budgeted prompt skeleton:
@@ -366,8 +366,8 @@ mini-infer repomap . --max-tokens 1500 --output repomap.md
 Combined with `mini-infer`'s radix prefix caching, this skeleton stays warm in GPU memory across queries, so follow-up questions only pay prefill for the new text.
 
 ### 10. Embedded Agent Cognitive Memory Engine (v0.2.7)
-Prevent context window bloat and eliminate external vector DB dependencies with zero-dependency long-term cognitive storage:
-* **Embedded SQLite WAL**: Pure Python standard library SQLite with Write-Ahead Logging (`.mini_infer/memory.db`) ensures ACID safety with zero background daemon overhead.
+Prevent context window bloat and eliminate external vector DB dependencies with long-term storage built on the Python standard library:
+* **Embedded SQLite WAL**: Pure Python standard library SQLite with Write-Ahead Logging (`.mini_infer/memory.db`) gives ACID transactions without a separate database server.
 * **Hybrid Semantic + Lexical Retrieval**: Combines deterministic 256-dimensional subword character-trigram feature embeddings ($<0.2\text{ ms}$ on CPU) with Okapi BM25 keyword ranking for exact code identifiers.
 * **4-Tier Cognitive Hierarchy**: Differentiates `CORE` rules (permanent, never decayed) from `PROJECT`, `DECISION`, and `EPISODIC` context with frequency-reinforced exponential half-life decay ($t_{1/2} = 14$ days).
 * **CLI Memory Management**: Full terminal CRUD suite via `mini-infer memory add/list/search/stats/consolidate/clear`.
@@ -413,15 +413,15 @@ servebench run --url http://127.0.0.1:8000/v1 --model Qwen/Qwen2.5-0.5B-Instruct
 
 ### 🏎️ Speculative Decoding Benchmark (0.5B Draft Proposer → 1.5B Target Verifier)
 
-Evaluated live on **NVIDIA GeForce RTX 3050 6GB Laptop GPU** using zero-overhead in-place streaming `bfloat16` weights with PyTorch SDPA:
+Evaluated live on **NVIDIA GeForce RTX 3050 6GB Laptop GPU** loading `bfloat16` weights directly from safetensors files, with PyTorch SDPA:
 
 | Pipeline | Model(s) | Total VRAM | Acceptance Rate $\alpha$ | Verify Mode | Distribution Match |
 | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Standalone Target** | Qwen2.5-1.5B | 2.88 GB | N/A | Autoregressive (1 tok/step) | Reference ground truth |
-| **Speculative Pair** | 0.5B (Draft) + 1.5B (Target) | **3.81 GB** | **43.6% – 77.8%** | Leviathan Parallel Rejection ($K=3$) | **100% Exact** (Zero drift) |
+| **Speculative Pair** | 0.5B (Draft) + 1.5B (Target) | **3.81 GB** | **43.6% – 77.8%** | Leviathan Parallel Rejection ($K=3$) | Exact by construction (same distribution as the target) |
 
-* **Zero Distribution Drift**: Target rejection sampling mathematically guarantees exact equivalence to sampling from the 1.5B target distribution alone.
-* **Dual-Model VRAM Fit**: Both models load simultaneously into just **3.81 GB VRAM** via zero-overhead in-place file streaming, running effortlessly within consumer 6 GB limits.
+* **Same Output Distribution**: Rejection sampling mathematically guarantees exact equivalence to sampling from the 1.5B target distribution alone.
+* **Dual-Model VRAM Fit**: Both models load simultaneously into just **3.81 GB VRAM** (measured), within a 6 GB GPU.
 
 ---
 
@@ -451,6 +451,9 @@ Run an interactive or single-task coding loop directly inside a repository with 
 # Single task (asks confirmation before writing or running tests)
 mini-infer code "Fix the failing unit test in tests/test_ops.py" -p . --model Qwen/Qwen2.5-Coder-1.5B-Instruct --kv-cache-dtype int8
 
+# Run the tests first and give their output to the agent with the task
+mini-infer code "Fix the failing test" -p . --test-cmd "python -m pytest -q"
+
 # Interactive coding loop
 mini-infer code -p . --kv-cache-dtype int8
 ```
@@ -470,11 +473,15 @@ mini-infer serve --model Qwen/Qwen2.5-Coder-1.5B-Instruct --kv-cache-dtype int8 
 ```
 
 ### 3. Live Agentic Verification & Measured Limits (RTX 3050 6 GB)
-Measured with [scripts/eval_coding_agent.py](scripts/eval_coding_agent.py) on an **NVIDIA GeForce RTX 3050 6GB Laptop GPU** (`Qwen/Qwen2.5-1.5B-Instruct`, `bfloat16`, `--kv-cache-dtype int8`, `512` KV blocks, `3,243.8 MB` peak VRAM):
+Measured with [scripts/eval_coding_agent.py](scripts/eval_coding_agent.py) on an **NVIDIA GeForce RTX 3050 6GB Laptop GPU** (`Qwen/Qwen2.5-1.5B-Instruct`, `bfloat16`, `--kv-cache-dtype int8`, `512` KV blocks, `3,271.8 MB` peak VRAM, 2026-11-30):
 
-* **OpenAI tool-call round-trip (`/v1/chat/completions`)**: Passed (`tool_call_issued: true`, `tool_followup_ok: true` with `role="tool"` + `content: null`, `5.051 s`).
-* **FIM autocomplete (`/v1/completions` with `suffix`)**: Passed syntax verification via `ast.parse` (`fim_valid_ast: true`, `1.467 s`).
-* **Multi-step autonomous `CodingAgent` bugfixes (`3` temp-repo `pytest` tasks)**: **`0 / 3`** passed on general `Qwen/Qwen2.5-1.5B-Instruct` — at 1.5B without Coder post-training, the model repeatedly guessed invalid `search` strings without reading files first (or matched single-word identifiers awkwardly); `Qwen2.5-Coder-1.5B/3B` remains the intended target for coding edits (not yet measured in this sweep because Hub weight download stalled).
+* **OpenAI tool-call round-trip (`/v1/chat/completions`)**: Passed (`tool_call_issued: true`, `tool_followup_ok: true` with `role="tool"` + `content: null`, `3.802 s`).
+* **FIM autocomplete (`/v1/completions` with `suffix`)**: Passed syntax verification via `ast.parse` (`fim_valid_ast: true`, `1.067 s`).
+* **Multi-step autonomous `CodingAgent` bugfixes (`3` temp-repo `pytest` tasks, max 6 steps)**: **`0 / 3`** passed for both models measured ([general 1.5B](benchmarks/coding_agent_eval_qwen_1.5b.json), [Coder 1.5B](benchmarks/coding_agent_eval_qwen_coder1.5b.json)).
+  * Agent-loop changes made from these failures, each measured (details in [DEVLOG.md](DEVLOG.md)): fenced/bare JSON tool calls accepted for offered tools; a call to a non-existent tool gets the list of real tools; a repeated read of an unchanged file gets a hint to edit instead; the failing test output is given with the task (`--test-cmd`); `edit_file` keeps indentation, tolerates whitespace and shows the closest real lines when `search` is wrong.
+  * With these, `Qwen2.5-Coder-1.5B-Instruct` reads the right file and attempts an edit in every task (before: 0 tool calls), but its `search` text comes from the test file or matches several places, so every edit is refused. `Qwen2.5-1.5B-Instruct` edits without reading, using `search` text with `...` copied from the repo skeleton.
+  * Tried and removed because they measured worse: applying a line range when `search` is wrong (wrote a meaningless edit), and a worked example in the system prompt (the Coder model copied the example's text into its own edits).
+  * Conclusion: the engine side works (tool calls, FIM, the agent loop); a 1.5B model does not pick correct edits for these tasks. `Qwen2.5-Coder-3B` in bf16 does not fit a 6 GB GPU alongside the KV cache and has not been measured.
 * **Engine caveats for real agent loops**:
   * Single-stream pure-PyTorch decode is CPU-bound (`8.5–12.3 tok/s` at `c=1` on `0.5B`), vs `~190 tok/s` for quantized `llama.cpp`/Ollama on the same GPU.
   * Prefix caching is hash-based across exact 16-token blocks (`2.2×` TTFT speedup at `~935` tokens, `7.0×` at `~3,040` tokens on `0.5B`).
@@ -492,7 +499,7 @@ import torch
 from mini_infer.engine import InferenceEngine
 from mini_infer.models.loader import load_model_from_safetensors
 
-# 1. Load weights directly from safetensors with zero host memory duplication
+# 1. Load weights directly from safetensors
 model, config = load_model_from_safetensors("Qwen/Qwen2.5-0.5B-Instruct", device="cuda")
 
 # 2. Initialize the Paged KV engine
@@ -545,7 +552,7 @@ All 13 unit tests cover block allocation, continuous scheduling, prefix hash mat
 <details>
 <summary><b>4. How does mini-infer pair with servebench?</b></summary>
 
-[servebench](https://github.com/Prajwal7-2002/servebench) was built as Flagship #1 of our portfolio to rigorously measure local LLM engines. When `mini-infer` is running, `servebench` automatically detects it at `GET /health` (`status: ok, engine: mini-infer`) and provides instant TTFT, TPOT, and throughput cards.
+[servebench](https://github.com/Prajwal7-2002/servebench) is the first project in this portfolio; it measures local LLM engines. When `mini-infer` is running, `servebench` automatically detects it at `GET /health` (`status: ok, engine: mini-infer`) and provides instant TTFT, TPOT, and throughput cards.
 </details>
 
 ---
@@ -558,7 +565,7 @@ mini-infer/
 │   ├── models/
 │   │   ├── config.py         # Architecture specs (hidden size, heads, RoPE theta)
 │   │   ├── qwen2.py          # Pure PyTorch Qwen2 model with SDPA attention
-│   │   ├── loader.py         # Zero-overhead in-place safetensors streaming loader
+│   │   ├── loader.py         # safetensors loader (streams tensors in place)
 │   │   └── sampler.py        # Temperature, top-p, and greedy token sampling
 │   ├── cache/
 │   │   ├── block.py          # Physical memory blocks & BlockAllocator pool
@@ -581,7 +588,7 @@ mini-infer/
 ## 📋 Roadmap & Completed Milestones
 
 - [x] **M1: Self-Contained Model & Weights Loader**: Clean Qwen2.5 in PyTorch, direct `.safetensors` loader without `transformers.AutoModel`, logits verified against reference within $10^{-4}$.
-- [x] **M2: Paged KV-Cache**: Block allocator, virtual-to-physical block table, zero VRAM waste.
+- [x] **M2: Paged KV-Cache**: Block allocator, virtual-to-physical block table; waste limited to the last, partly filled block.
 - [x] **M3: Continuous Batching Engine**: Iteration-level dynamic batching scheduler.
 - [x] **M4: Prefix Caching**: Radix block matching for shared prompt prefixes.
 - [x] **M5: Speculative Decoding**: 0.5B draft proposer + 1.5B target parallel verifier.
@@ -595,7 +602,7 @@ We welcome contributions from systems engineers, performance enthusiasts, and AI
 
 ### Getting Started:
 1. Check the [Contributing Guide](CONTRIBUTING.md) for architectural invariants and code standards.
-2. Ensure all additions maintain the **Pure PyTorch Rule** (zero C++ compiler or CMake build dependencies).
+2. Ensure all additions maintain the **Pure PyTorch Rule** (no C++ compiler or CMake build dependencies).
 3. Run tests and lint checks before opening a pull request:
    ```bash
    uv run pytest

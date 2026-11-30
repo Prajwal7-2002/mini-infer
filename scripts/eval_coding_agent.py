@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -199,8 +200,15 @@ def _run_http_protocol_checks(
 
 
 def _run_agent_tasks(
-    engine: InferenceEngine, tokenizer: Any, max_steps: int, max_tokens: int
+    engine: InferenceEngine,
+    tokenizer: Any,
+    max_steps: int,
+    max_tokens: int,
+    test_first: bool = True,
 ) -> list[dict[str, Any]]:
+    # The agent's own `run_command` calls (e.g. `pytest -q`) must find this environment's
+    # python and pytest, even when the venv is not activated.
+    os.environ["PATH"] = os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", "")
     results: list[dict[str, Any]] = []
     for spec in TASKS:
         with tempfile.TemporaryDirectory() as tmp:
@@ -215,6 +223,7 @@ def _run_agent_tasks(
                 max_steps=max_steps,
                 max_tokens=max_tokens,
                 auto_approve=True,
+                test_cmd="python -m pytest -q" if test_first else None,
             )
             trace: list[dict[str, Any]] = []
             t0 = time.perf_counter()
@@ -252,6 +261,11 @@ def main() -> None:
     ap.add_argument("--max-steps", type=int, default=6)
     ap.add_argument("--max-tokens", type=int, default=512)
     ap.add_argument("--output", default="benchmarks/coding_agent_eval.json")
+    ap.add_argument(
+        "--no-test-first",
+        action="store_true",
+        help="Do not run pytest before each task (the agent then starts without the failure)",
+    )
     args = ap.parse_args()
 
     device_str = "cuda" if torch.cuda.is_available() else "cpu"
@@ -273,7 +287,11 @@ def main() -> None:
 
     http_eval = _run_http_protocol_checks(engine, tokenizer, args.model)
     task_eval = _run_agent_tasks(
-        engine, tokenizer, max_steps=args.max_steps, max_tokens=args.max_tokens
+        engine,
+        tokenizer,
+        max_steps=args.max_steps,
+        max_tokens=args.max_tokens,
+        test_first=not args.no_test_first,
     )
 
     peak_vram_mb = (
@@ -287,6 +305,7 @@ def main() -> None:
         "device": gpu_name,
         "kv_cache_dtype": args.kv_cache_dtype,
         "num_blocks": args.num_blocks,
+        "test_first": not args.no_test_first,
         "peak_vram_mb": peak_vram_mb,
         "http_protocol": http_eval,
         "coding_tasks_passed": f"{passed_count}/{len(task_eval)}",

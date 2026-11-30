@@ -89,3 +89,97 @@ matched the Hugging Face reference for 0/40 tokens and ignored the system prompt
   (`qwen2.5-1.5b`).
 - `/health` now reports `version` and `model` (servebench showed the version as unknown).
 - Tests: `tests/test_server_endpoints.py` (fails on the old code). 51 tests.
+
+## 2026-11-29: Coding agent with Qwen2.5-Coder-1.5B; tool-call parsing fixes; plain README wording
+
+- Measured `scripts/eval_coding_agent.py` (3 temp-repo pytest tasks, max 6 steps, RTX 3050 6 GB laptop,
+  AC power, int8 KV cache, 512 blocks) with `Qwen2.5-Coder-1.5B-Instruct`: **0/3**, and **0 tool calls**:
+  the model wrote correct calls inside ```json fences, which the Hermes-only parser dropped.
+- Fix 1: `parse_tool_calls(text, allowed_names)` also accepts fenced or bare JSON calls, but only when
+  `name` is an offered tool (ordinary JSON answers stay text). After it, the HTTP tool-call check passes
+  for the Coder model; tasks still 0/3 with 0 tool calls: it called `test_clamp` (the workspace's test
+  function) as a tool.
+- Fix 2: the agent answers a call to an unknown tool with the list of real tools and continues
+  (`unknown_tool_name`), instead of ending after one step.
+- Re-measured both models with both fixes: still **0/3** each. Coder 1.5B now makes 3-5 tool calls per
+  task and reads the file first, but re-reads until the step limit and never edits (once it passed the
+  tool's JSON schema as arguments). General 1.5B unchanged: edits with non-existent search strings.
+  Result files: `benchmarks/coding_agent_eval_qwen_coder1.5b.json`, `benchmarks/coding_agent_eval_qwen_1.5b.json`.
+- README: removed decorative and unsourced wording ("100%", "zero ...", "$10,000 enterprise GPUs",
+  "democratizes", "zero cold start" for a free HF Space that sleeps, "Flagship #1"); INT8 perplexity
+  claim now cites quantbench's measurement.
+- Tests: fenced/bare JSON calls, unoffered tool names stay text, ordinary JSON stays text, unknown-tool
+  feedback loop. 108 tests.
+
+
+## 2026-11-30: Agent loop: answer a repeated, unchanged read with an edit hint
+
+- Problem (2026-11-29 eval): `Qwen2.5-Coder-1.5B-Instruct` read the file, then re-read it until the
+  6-step limit and never edited.
+- Change: `CodingAgent` remembers each `read_file` (path + line range + file content). A repeat of the same
+  read on an unchanged file is not run again; the tool result says the file was already read and asks for
+  `edit_file` with `start_line`/`end_line`. After an edit the file changes, so reading it again works normally.
+- Measured (same eval, RTX 3050 6 GB laptop, AC power, int8 KV, 512 blocks, max 6 steps), Coder 1.5B:
+  still **0/3**, but it now edits in 2 of 3 tasks instead of never. The edits are wrong:
+  - `bugfix_clamp`: read, re-read (hint), then edited line 2 to `... x + 1)) + 1` (adds a second bug, and
+    the replacement lost its indentation).
+  - `fix_split_pair`: read only line 1, hint, then `edit_file` with both `search: "key:value"` (not in the
+    file) and a line range; the exact-search path won and failed.
+  - `add_reset_method`: passed the tool's JSON schema as `read_file` arguments three times (`KeyError: 'path'`).
+  Result file: `benchmarks/coding_agent_eval_qwen_coder1.5b.json`.
+
+## 2026-11-30: Agent loop: run the tests first and put the failure in the task
+
+- Change: `CodingAgent(test_cmd=...)` / `mini-infer code --test-cmd "python -m pytest -q"` runs the command
+  once before the task and appends the tail of its output (up to 1,500 chars) to the task message, so the
+  model starts from the real failure. The eval now does this by default (`--no-test-first` turns it off;
+  the result file records `test_first`).
+- Eval fix found on the way: the agent's own `run_command("pytest -q")` failed with "'pytest' is not
+  recognized" because the venv was not on PATH inside the eval. The eval now puts its Python's directory
+  on PATH. A first try passed the full `...\.venv\Scripts\python.exe` path as the test command; the model
+  then tried to `read_file` that path three times, so the command shown is now `python -m pytest -q`.
+- Measured (same setup as the previous entry), Coder 1.5B: still **0/3**. All three tasks now read the right
+  file and attempt an edit:
+  - `bugfix_clamp`: same wrong edit as before (`... x + 1)) + 1`), made twice.
+  - `add_reset_method`: `search: "self.value"` matches 3 places, refused twice.
+  - `fix_split_pair`: `search` copied from the test file (`url:http://127.0.0.1:8000`), not found in `kv.py`.
+  Result file: `benchmarks/coding_agent_eval_qwen_coder1.5b.json`.
+
+## 2026-11-30: edit_file: keep indentation, tolerate whitespace, show the closest lines
+
+- Changes in `edit_file`:
+  - a line-range replacement written without indentation gets the replaced line's indentation (a
+    replacement that has any indentation of its own is left as is);
+  - a `search` block that differs from the file only in indentation or trailing spaces still matches,
+    if it matches exactly one place;
+  - when `search` is not found, the error lists the closest real lines with their numbers and suggests
+    `start_line`/`end_line`; "matched multiple locations" also suggests the line range.
+- Agent: arguments that are the tool's JSON schema (`{"type": "object", "properties": ...}`) get an error
+  naming the values to send (seen in the patch-01 eval).
+- Tried and removed: when a call has both a wrong `search` and a line range, use the line range. Measured,
+  it applied a meaningless edit over line 2 of `kv.py` (search and replace were both text from the test
+  file). When the two disagree the intent is unclear, so the edit is refused as before.
+- Measured (same setup), Coder 1.5B: still **0/3**. It reads the file, gets the repeat-read hint, then
+  sends `search` text taken from the test file (`clamp(5, 0, 10)`, `url:http://127.0.0.1:8000`) or one
+  that matches 3 places (`self.value`), even with the closest real lines in the error. The tool side now
+  refuses these clearly; choosing the right text is the model's part.
+  Result file: `benchmarks/coding_agent_eval_qwen_coder1.5b.json`.
+
+## 2026-11-30: Worked example in the system prompt: tried and removed; final measurement of both models
+
+- Tried: a complete read -> edit (line range) -> test -> answer example on a different file (`calc.py`) in
+  the system prompt. Measured, Coder 1.5B **copied the example's text**: its first edit used
+  `search: "return a + b"` (from the example, not in `ops.py`) and it stopped reading the file first;
+  0/3. The general 1.5B model was 0/3 as well. Removed; not shipped.
+- Final measurement with the shipped changes (fenced JSON calls, unknown-tool feedback, repeat-read hint,
+  test output first, `edit_file` fixes), same setup as above:
+  - `Qwen2.5-Coder-1.5B-Instruct`: **0/3** (result from the previous entry's run).
+  - `Qwen2.5-1.5B-Instruct`: **0/3**. One edit per task without reading the file. In `bugfix_clamp` its
+    replacement had the right logic (`max(lo, min(x, hi))`), but its `search` text included `...` copied
+    from the repo skeleton, so it was refused; in `add_reset_method` it renamed `inc` to `reset`.
+  - HTTP checks unchanged in kind: tool call pass for both, follow-up pass (general) / fail (Coder),
+    FIM valid Python for both.
+- Conclusion: every change made the loop behave better in a way the traces show, none turned a task
+  into a pass. Choosing the right edit is beyond these 1.5B models. Next: `Qwen2.5-Coder-3B` on a
+  Kaggle T4 (16 GB), where it fits in fp16.
+- README and `docs/benchmarks.md` updated with these numbers.

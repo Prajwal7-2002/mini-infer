@@ -10,7 +10,34 @@ from typing import Any
 
 from mini_infer.coding_tools import CODING_TOOLS, WorkspaceToolRunner
 from mini_infer.repomap import build_repo_map
-from mini_infer.tool_protocol import format_qwen_agent_chat, parse_tool_calls
+from mini_infer.tool_protocol import (
+    format_qwen_agent_chat,
+    parse_tool_calls,
+    tool_names,
+    unknown_tool_name,
+)
+
+# Tail of the up-front test output kept in the task prompt
+_TEST_OUTPUT_CHARS = 1500
+
+
+def _schema_as_args_hint(fn_name: str, args: dict[str, Any]) -> str | None:
+    """Small models sometimes send the tool's JSON schema instead of argument values."""
+    if args.get("type") != "object" or "properties" not in args:
+        return None
+    example = next(
+        (
+            t["function"]["parameters"].get("required", [])
+            for t in CODING_TOOLS
+            if t["function"]["name"] == fn_name
+        ),
+        [],
+    )
+    fields = ", ".join(f'"{k}": ...' for k in example) or '"path": ...'
+    return (
+        f"Error: you sent {fn_name}'s JSON schema as its arguments. Send the values instead, "
+        f"for example {{{fields}}}."
+    )
 
 
 @dataclass
@@ -37,6 +64,7 @@ class CodingAgent:
         repomap_tokens: int = 1200,
         auto_approve: bool = False,
         confirm_fn: Callable[[str, str], bool] | None = None,
+        test_cmd: str | None = None,
     ):
         self.engine = engine
         self.tokenizer = tokenizer
@@ -44,6 +72,7 @@ class CodingAgent:
         self.memory_engine = memory_engine
         self.max_steps = max(1, max_steps)
         self.max_tokens = max_tokens
+        self.test_cmd = test_cmd
         self.repo_map = build_repo_map(self.workspace, max_tokens=repomap_tokens)
 
         effective_confirm = (lambda _t, _p: True) if auto_approve else confirm_fn
@@ -57,6 +86,34 @@ class CodingAgent:
             f"Workspace skeleton:\n{self.repo_map}"
         )
         self.messages: list[dict[str, Any]] = [{"role": "system", "content": static_system}]
+        # (path, start_line, end_line) -> file content when it was last read
+        self._reads_seen: dict[tuple[str, Any, Any], str] = {}
+
+    def _repeat_read_hint(self, fn_name: str, args: dict[str, Any]) -> str | None:
+        """Answer a repeated, unchanged `read_file` with a nudge to edit instead of re-reading.
+
+        Measured on Qwen2.5-Coder-1.5B: after reading the file once it kept re-reading it
+        until the step limit and never edited. Returns None when the call should run normally.
+        """
+        if fn_name != "read_file" or "path" not in args:
+            return None
+        try:
+            target = self.tool_runner._resolve_path(str(args["path"]))
+            content = target.read_text(encoding="utf-8") if target.is_file() else None
+        except Exception:
+            return None
+        if content is None:
+            return None
+        key = (target.as_posix(), args.get("start_line"), args.get("end_line"))
+        if self._reads_seen.get(key) == content:
+            return (
+                f"You already read {args['path']} above and it has not changed since. Do not "
+                "read it again. Fix the code now with edit_file: pass path, start_line and "
+                "end_line (line numbers from the read_file output above) and replace (the "
+                "corrected lines)."
+            )
+        self._reads_seen[key] = content
+        return None
 
     def _stop_token_ids(self) -> set[int]:
         stops: set[int] = set()
@@ -114,6 +171,15 @@ class CodingAgent:
                 # Place dynamic memory after static system/repomap so prefix cache hits across steps.
                 user_content = f"{mem_block}\n{task}"
 
+        if self.test_cmd:
+            # Show the failing test output up front so the model starts from the real error
+            # instead of guessing which file and line are wrong.
+            test_out = self.tool_runner.execute("run_command", {"command": self.test_cmd})
+            user_content += (
+                f"\n\nOutput of `{self.test_cmd}` before any change:\n"
+                f"{test_out[-_TEST_OUTPUT_CHARS:]}"
+            )
+
         self.messages.append({"role": "user", "content": user_content})
         tool_calls_made = 0
         last_text = ""
@@ -121,8 +187,26 @@ class CodingAgent:
         for step_num in range(1, self.max_steps + 1):
             prompt = format_qwen_agent_chat(self.messages, tools=CODING_TOOLS)
             raw_output = self._generate_once(prompt, stream_cb=stream_cb)
-            text_content, tool_calls = parse_tool_calls(raw_output)
+            names = tool_names(CODING_TOOLS)
+            text_content, tool_calls = parse_tool_calls(raw_output, names)
             last_text = text_content or raw_output
+
+            bad_name = None if tool_calls else unknown_tool_name(raw_output, names)
+            if bad_name and step_num < self.max_steps:
+                # Called something that is not a tool (often a function from the workspace):
+                # say which tools exist and let it try again instead of ending the task.
+                self.messages.append({"role": "assistant", "content": raw_output})
+                self.messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"'{bad_name}' is not a tool. Available tools: "
+                            f"{', '.join(sorted(names))}. Call one of them; to inspect code "
+                            "first, use read_file."
+                        ),
+                    }
+                )
+                continue
 
             if not tool_calls:
                 self.messages.append({"role": "assistant", "content": last_text})
@@ -148,7 +232,11 @@ class CodingAgent:
                     parsed_args = json.loads(raw_args) if raw_args else {}
                     if not isinstance(parsed_args, dict):
                         raise ValueError("Tool arguments must decode to a JSON object.")
-                    observation = self.tool_runner.execute(fn_name, parsed_args)
+                    observation = _schema_as_args_hint(fn_name, parsed_args)
+                    if observation is None:
+                        observation = self._repeat_read_hint(fn_name, parsed_args)
+                    if observation is None:
+                        observation = self.tool_runner.execute(fn_name, parsed_args)
                 except Exception as exc:
                     parsed_args = {}
                     observation = f"Error parsing arguments for '{fn_name}': {exc}"

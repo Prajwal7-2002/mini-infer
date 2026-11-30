@@ -32,13 +32,18 @@ Earlier doc revisions reported pre-v0.2.8 numbers (`31.4x` / `<15 ms`) recorded 
 
 ## 3. Coding Agent & OpenAI Tool Protocol Eval
 
-Measured via `scripts/eval_coding_agent.py` on **NVIDIA GeForce RTX 3050 6GB Laptop GPU** (`Qwen/Qwen2.5-1.5B-Instruct`, `bfloat16`, `--kv-cache-dtype int8`, `512` KV blocks, `3,243.8 MB` peak VRAM):
+Measured via `scripts/eval_coding_agent.py` (2026-11-30) on an **NVIDIA GeForce RTX 3050 6GB Laptop GPU** on AC
+power (`bfloat16`, `--kv-cache-dtype int8`, `512` KV blocks, max 6 agent steps, failing test output given with the
+task). One run per model:
+[`coding_agent_eval_qwen_1.5b.json`](https://github.com/Prajwal7-2002/mini-infer/blob/main/benchmarks/coding_agent_eval_qwen_1.5b.json),
+[`coding_agent_eval_qwen_coder1.5b.json`](https://github.com/Prajwal7-2002/mini-infer/blob/main/benchmarks/coding_agent_eval_qwen_coder1.5b.json).
 
-| Check | Outcome | Measured Timing / Details |
-| :--- | :---: | :--- |
-| **OpenAI `tools` + `role="tool"` (`/v1/chat/completions`)** | **Pass** | `tool_call_issued: true`, `tool_followup_ok: true` (`5.051 s`) |
-| **FIM autocomplete (`/v1/completions` + `suffix`)** | **Pass** | `fim_http_ok: true`, `fim_valid_ast: true` (`1.467 s`) |
-| **Autonomous 3-task `pytest` bugfixes (`CodingAgent`)** | **0 / 3** | General non-Coder `1.5B` failed to read files before calling `edit_file` (`benchmarks/coding_agent_eval_qwen1.5b.json`) |
+| Check | `Qwen2.5-1.5B-Instruct` | `Qwen2.5-Coder-1.5B-Instruct` |
+| :--- | :--- | :--- |
+| **OpenAI `tools` call (`/v1/chat/completions`)** | Pass (3.802 s) | Pass (5.166 s) |
+| **Tool result follow-up (`role="tool"`)** | Pass | Fail |
+| **FIM autocomplete (`/v1/completions` + `suffix`)** | Pass, valid Python (1.067 s) | Pass, valid Python (2.794 s) |
+| **Autonomous 3-task `pytest` bugfixes (`CodingAgent`)** | **0 / 3**: edits without reading; `search` text copied from the skeleton (`...`) | **0 / 3**: reads the file and attempts an edit in every task; `search` text from the test file or ambiguous, so edits are refused |
 
 ---
 
