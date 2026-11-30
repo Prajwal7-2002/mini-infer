@@ -120,3 +120,50 @@ def test_run_command_respects_confirmation_and_cwd(tmp_path: Path):
     )
     assert "exit_code=0" in ok
     assert tmp_path.name in ok
+
+
+def test_edit_file_recovers_from_small_model_mistakes(tmp_path: Path):
+    # Mistakes measured with Qwen2.5-Coder-1.5B on the coding-agent eval
+    target = tmp_path / "ops.py"
+    src = "def clamp(x, lo, hi):\n    return min(hi, max(lo, x + 1))\n"
+    runner = WorkspaceToolRunner(tmp_path, confirm_fn=lambda *_: True)
+
+    # line-range replacement without indentation keeps the original indentation
+    target.write_text(src, encoding="utf-8")
+    out = runner.execute(
+        "edit_file",
+        {"path": "ops.py", "start_line": 2, "end_line": 2, "replace": "return min(hi, max(lo, x))"},
+    )
+    assert "Updated" in out
+    assert target.read_text(encoding="utf-8").endswith("\n    return min(hi, max(lo, x))\n")
+
+    # wrong search text plus a line range: refused, file untouched (intent is unclear)
+    target.write_text(src, encoding="utf-8")
+    out = runner.execute(
+        "edit_file",
+        {
+            "path": "ops.py",
+            "search": "key:value",
+            "start_line": 2,
+            "end_line": 2,
+            "replace": "key:value",
+        },
+    )
+    assert "not found" in out and target.read_text(encoding="utf-8") == src
+
+    # search that only differs in indentation still matches its one location
+    target.write_text(src, encoding="utf-8")
+    out = runner.execute(
+        "edit_file",
+        {"path": "ops.py", "search": "return min(hi, max(lo, x + 1))  ", "replace": "return x"},
+    )
+    assert "Updated" in out
+    assert target.read_text(encoding="utf-8") == "def clamp(x, lo, hi):\n    return x\n"
+
+    # a search that is nowhere near: the error shows the closest real lines with numbers
+    target.write_text(src, encoding="utf-8")
+    err = runner.execute(
+        "edit_file", {"path": "ops.py", "search": "return min(hi, lo)", "replace": "y"}
+    )
+    assert "not found" in err and "2:     return min(hi, max(lo, x + 1))" in err
+    assert "start_line" in err and target.read_text(encoding="utf-8") == src

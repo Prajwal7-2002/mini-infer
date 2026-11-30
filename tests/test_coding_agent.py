@@ -217,3 +217,19 @@ def test_agent_puts_test_output_in_the_task_prompt(tmp_path: Path):
     )
     agent2.run_task("Fix mul in calc.py")
     assert agent2.messages[1]["content"] == "Fix mul in calc.py"
+
+
+def test_agent_explains_a_schema_sent_as_arguments(tmp_path: Path):
+    # Qwen2.5-Coder-1.5B sent read_file's JSON schema as its arguments
+    (tmp_path / "counter.py").write_text("class Counter:\n    pass\n", encoding="utf-8")
+    schema_call = (
+        '<tool_call>\n{"name": "read_file", "arguments": {"type": "object", '
+        '"properties": {"path": {"type": "string"}}, "required": ["path"]}}\n</tool_call>'
+    )
+    tok = _ScriptedTok([schema_call, "Done."])
+    agent = CodingAgent(
+        engine=_ScriptedEngine(tok), tokenizer=tok, workspace=tmp_path, auto_approve=True
+    )
+    agent.run_task("Add reset to Counter")
+    obs = next(m["content"] for m in agent.messages if m["role"] == "tool")
+    assert "JSON schema" in obs and '"path": ...' in obs

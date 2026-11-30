@@ -21,6 +21,25 @@ from mini_infer.tool_protocol import (
 _TEST_OUTPUT_CHARS = 1500
 
 
+def _schema_as_args_hint(fn_name: str, args: dict[str, Any]) -> str | None:
+    """Small models sometimes send the tool's JSON schema instead of argument values."""
+    if args.get("type") != "object" or "properties" not in args:
+        return None
+    example = next(
+        (
+            t["function"]["parameters"].get("required", [])
+            for t in CODING_TOOLS
+            if t["function"]["name"] == fn_name
+        ),
+        [],
+    )
+    fields = ", ".join(f'"{k}": ...' for k in example) or '"path": ...'
+    return (
+        f"Error: you sent {fn_name}'s JSON schema as its arguments. Send the values instead, "
+        f"for example {{{fields}}}."
+    )
+
+
 @dataclass
 class AgentTurnResult:
     """Summary of one completed CodingAgent task execution."""
@@ -213,7 +232,9 @@ class CodingAgent:
                     parsed_args = json.loads(raw_args) if raw_args else {}
                     if not isinstance(parsed_args, dict):
                         raise ValueError("Tool arguments must decode to a JSON object.")
-                    observation = self._repeat_read_hint(fn_name, parsed_args)
+                    observation = _schema_as_args_hint(fn_name, parsed_args)
+                    if observation is None:
+                        observation = self._repeat_read_hint(fn_name, parsed_args)
                     if observation is None:
                         observation = self.tool_runner.execute(fn_name, parsed_args)
                 except Exception as exc:

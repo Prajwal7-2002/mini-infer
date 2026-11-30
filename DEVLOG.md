@@ -144,3 +144,23 @@ matched the Hugging Face reference for 0/40 tokens and ignored the system prompt
   - `add_reset_method`: `search: "self.value"` matches 3 places, refused twice.
   - `fix_split_pair`: `search` copied from the test file (`url:http://127.0.0.1:8000`), not found in `kv.py`.
   Result file: `benchmarks/coding_agent_eval_qwen_coder1.5b.json`.
+
+## 2026-11-30: edit_file: keep indentation, tolerate whitespace, show the closest lines
+
+- Changes in `edit_file`:
+  - a line-range replacement written without indentation gets the replaced line's indentation (a
+    replacement that has any indentation of its own is left as is);
+  - a `search` block that differs from the file only in indentation or trailing spaces still matches,
+    if it matches exactly one place;
+  - when `search` is not found, the error lists the closest real lines with their numbers and suggests
+    `start_line`/`end_line`; "matched multiple locations" also suggests the line range.
+- Agent: arguments that are the tool's JSON schema (`{"type": "object", "properties": ...}`) get an error
+  naming the values to send (seen in the patch-01 eval).
+- Tried and removed: when a call has both a wrong `search` and a line range, use the line range. Measured,
+  it applied a meaningless edit over line 2 of `kv.py` (search and replace were both text from the test
+  file). When the two disagree the intent is unclear, so the edit is refused as before.
+- Measured (same setup), Coder 1.5B: still **0/3**. It reads the file, gets the repeat-read hint, then
+  sends `search` text taken from the test file (`clamp(5, 0, 10)`, `url:http://127.0.0.1:8000`) or one
+  that matches 3 places (`self.value`), even with the closest real lines in the error. The tool side now
+  refuses these clearly; choosing the right text is the model's part.
+  Result file: `benchmarks/coding_agent_eval_qwen_coder1.5b.json`.
