@@ -473,14 +473,15 @@ mini-infer serve --model Qwen/Qwen2.5-Coder-1.5B-Instruct --kv-cache-dtype int8 
 ```
 
 ### 3. Live Agentic Verification & Measured Limits (RTX 3050 6 GB)
-Measured with [scripts/eval_coding_agent.py](scripts/eval_coding_agent.py) on an **NVIDIA GeForce RTX 3050 6GB Laptop GPU** (`Qwen/Qwen2.5-1.5B-Instruct`, `bfloat16`, `--kv-cache-dtype int8`, `512` KV blocks, `3,243.8 MB` peak VRAM):
+Measured with [scripts/eval_coding_agent.py](scripts/eval_coding_agent.py) on an **NVIDIA GeForce RTX 3050 6GB Laptop GPU** (`Qwen/Qwen2.5-1.5B-Instruct`, `bfloat16`, `--kv-cache-dtype int8`, `512` KV blocks, `3,271.8 MB` peak VRAM, 2026-11-30):
 
-* **OpenAI tool-call round-trip (`/v1/chat/completions`)**: Passed (`tool_call_issued: true`, `tool_followup_ok: true` with `role="tool"` + `content: null`, `5.051 s`).
-* **FIM autocomplete (`/v1/completions` with `suffix`)**: Passed syntax verification via `ast.parse` (`fim_valid_ast: true`, `1.467 s`).
+* **OpenAI tool-call round-trip (`/v1/chat/completions`)**: Passed (`tool_call_issued: true`, `tool_followup_ok: true` with `role="tool"` + `content: null`, `3.802 s`).
+* **FIM autocomplete (`/v1/completions` with `suffix`)**: Passed syntax verification via `ast.parse` (`fim_valid_ast: true`, `1.067 s`).
 * **Multi-step autonomous `CodingAgent` bugfixes (`3` temp-repo `pytest` tasks, max 6 steps)**: **`0 / 3`** passed for both models measured ([general 1.5B](benchmarks/coding_agent_eval_qwen_1.5b.json), [Coder 1.5B](benchmarks/coding_agent_eval_qwen_coder1.5b.json)).
-  * `Qwen2.5-1.5B-Instruct` edits without reading the file first and guesses `search` strings that do not exist.
-  * `Qwen2.5-Coder-1.5B-Instruct` writes tool calls as ```` ```json ```` blocks instead of `<tool_call>` tags, and sometimes calls a workspace function (e.g. `test_clamp`) as if it were a tool. mini-infer now accepts fenced or bare JSON calls **for offered tools only**, and answers a call to an unknown tool with the list of real tools instead of ending the task. With those fixes the Coder model makes 3-5 tool calls per task and reads the file first, but then re-reads it until the step limit and never edits.
-  * Conclusion: the engine side works (tool calls, follow-ups, FIM); a 1.5B model is not enough for multi-step edits. `Qwen2.5-Coder-3B` in bf16 does not fit a 6 GB GPU alongside the KV cache and has not been measured.
+  * Agent-loop changes made from these failures, each measured (details in [DEVLOG.md](DEVLOG.md)): fenced/bare JSON tool calls accepted for offered tools; a call to a non-existent tool gets the list of real tools; a repeated read of an unchanged file gets a hint to edit instead; the failing test output is given with the task (`--test-cmd`); `edit_file` keeps indentation, tolerates whitespace and shows the closest real lines when `search` is wrong.
+  * With these, `Qwen2.5-Coder-1.5B-Instruct` reads the right file and attempts an edit in every task (before: 0 tool calls), but its `search` text comes from the test file or matches several places, so every edit is refused. `Qwen2.5-1.5B-Instruct` edits without reading, using `search` text with `...` copied from the repo skeleton.
+  * Tried and removed because they measured worse: applying a line range when `search` is wrong (wrote a meaningless edit), and a worked example in the system prompt (the Coder model copied the example's text into its own edits).
+  * Conclusion: the engine side works (tool calls, FIM, the agent loop); a 1.5B model does not pick correct edits for these tasks. `Qwen2.5-Coder-3B` in bf16 does not fit a 6 GB GPU alongside the KV cache and has not been measured.
 * **Engine caveats for real agent loops**:
   * Single-stream pure-PyTorch decode is CPU-bound (`8.5–12.3 tok/s` at `c=1` on `0.5B`), vs `~190 tok/s` for quantized `llama.cpp`/Ollama on the same GPU.
   * Prefix caching is hash-based across exact 16-token blocks (`2.2×` TTFT speedup at `~935` tokens, `7.0×` at `~3,040` tokens on `0.5B`).

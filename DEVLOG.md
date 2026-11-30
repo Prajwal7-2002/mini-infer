@@ -164,3 +164,22 @@ matched the Hugging Face reference for 0/40 tokens and ignored the system prompt
   that matches 3 places (`self.value`), even with the closest real lines in the error. The tool side now
   refuses these clearly; choosing the right text is the model's part.
   Result file: `benchmarks/coding_agent_eval_qwen_coder1.5b.json`.
+
+## 2026-11-30: Worked example in the system prompt: tried and removed; final measurement of both models
+
+- Tried: a complete read -> edit (line range) -> test -> answer example on a different file (`calc.py`) in
+  the system prompt. Measured, Coder 1.5B **copied the example's text**: its first edit used
+  `search: "return a + b"` (from the example, not in `ops.py`) and it stopped reading the file first;
+  0/3. The general 1.5B model was 0/3 as well. Removed; not shipped.
+- Final measurement with the shipped changes (fenced JSON calls, unknown-tool feedback, repeat-read hint,
+  test output first, `edit_file` fixes), same setup as above:
+  - `Qwen2.5-Coder-1.5B-Instruct`: **0/3** (result from the previous entry's run).
+  - `Qwen2.5-1.5B-Instruct`: **0/3**. One edit per task without reading the file. In `bugfix_clamp` its
+    replacement had the right logic (`max(lo, min(x, hi))`), but its `search` text included `...` copied
+    from the repo skeleton, so it was refused; in `add_reset_method` it renamed `inc` to `reset`.
+  - HTTP checks unchanged in kind: tool call pass for both, follow-up pass (general) / fail (Coder),
+    FIM valid Python for both.
+- Conclusion: every change made the loop behave better in a way the traces show, none turned a task
+  into a pass. Choosing the right edit is beyond these 1.5B models. Next: `Qwen2.5-Coder-3B` on a
+  Kaggle T4 (16 GB), where it fits in fp16.
+- README and `docs/benchmarks.md` updated with these numbers.
