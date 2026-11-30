@@ -1,0 +1,1425 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A minimal, high-performance continuous-batching LLM inference engine with Paged KV-cache, radix prefix caching, and speculative decoding.">
+      
+      
+        <meta name="author" content="Prajwal Pujari">
+      
+      
+        <link rel="canonical" href="https://prajwal7-2002.github.io/mini-infer/plans/2026-11-29-coding-tool-and-agent-backend/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Coding Tool & OpenAI Agent Backend Implementation Plan - mini-infer</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="slate" data-md-color-primary="teal" data-md-color-accent="cyan">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#coding-tool-openai-agent-backend-implementation-plan" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="mini-infer" class="md-header__button md-logo" aria-label="mini-infer" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            mini-infer
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Coding Tool &amp; OpenAI Agent Backend Implementation Plan
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="teal" data-md-color-accent="cyan"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="teal" data-md-color-accent="cyan"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+          <a href="javascript:void(0)" class="md-search__icon md-icon" title="Share" aria-label="Share" data-clipboard data-clipboard-text="" data-md-component="search-share" tabindex="-1">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9a3 3 0 0 0-3 3 3 3 0 0 0 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.15c-.05.21-.08.43-.08.66 0 1.61 1.31 2.91 2.92 2.91s2.92-1.3 2.92-2.91A2.92 2.92 0 0 0 18 16.08"/></svg>
+          </a>
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/Prajwal7-2002/mini-infer" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Prajwal7-2002/mini-infer
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Overview
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../studio.html" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Interactive Studio
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../quickstart/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Quickstart
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../guides/coding-projects/" class="md-tabs__link">
+          
+  
+  
+  User Guides
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../architecture/paged-attention/" class="md-tabs__link">
+          
+  
+  
+  Architecture
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../api-reference/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Serving & API
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../benchmarks/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Benchmarks
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="mini-infer" class="md-nav__button md-logo" aria-label="mini-infer" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    mini-infer
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/Prajwal7-2002/mini-infer" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    Prajwal7-2002/mini-infer
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Overview
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../studio.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Interactive Studio
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../quickstart/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quickstart
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    User Guides
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    User Guides
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/coding-projects/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Coding on Large Codebases
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/ide-setup/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    IDE & Client Setup
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Architecture
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/paged-attention/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Paged KV-Cache
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/prefix-caching/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Radix Prefix Caching
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/speculative-decoding/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Speculative Decoding
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/continuous-batching/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Continuous Batching
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/quantization/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Sub-Byte Quantization
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/agent-memory/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Agent Cognitive Memory
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../api-reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Serving & API
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../benchmarks/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#global-constraints" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Global Constraints
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#review-focus" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Review Focus
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Review Focus">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#task-1-openai-agent-schemas-hermes-tool-call-protocol" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 1: OpenAI Agent Schemas &amp; Hermes Tool-Call Protocol
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-2-v1completions-fim-autocomplete-request-scoped-errorpreemption-handling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 2: /v1/completions (FIM Autocomplete) &amp; Request-Scoped Error/Preemption Handling
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-3-multi-language-repository-map-repomappy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 3: Multi-Language Repository Map (repomap.py)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-4-workspace-confined-coding-tools-mini_infercoding_tools" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 4: Workspace-Confined Coding Tools (mini_infer.coding_tools)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-5-built-in-cli-coding-agent-mini_infercoding_agent-mini-infer-code" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 5: Built-in CLI Coding Agent (mini_infer.coding_agent &amp; mini-infer code)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-6-live-rtx-3050-coding-tool-openai-agent-eval-harness" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 6: Live RTX 3050 Coding-Tool &amp; OpenAI Agent Eval Harness
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#task-7-reconcile-documentation-with-verified-behavior-measured-results" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Task 7: Reconcile Documentation with Verified Behavior &amp; Measured Results
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="coding-tool-openai-agent-backend-implementation-plan">Coding Tool &amp; OpenAI Agent Backend Implementation Plan<a class="headerlink" href="#coding-tool-openai-agent-backend-implementation-plan" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p><strong>For agentic workers:</strong> REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (<code>- [ ]</code>) syntax for tracking.</p>
+</blockquote>
+<p><strong>Goal:</strong> Make <code>mini-infer</code> genuinely function as both an OpenAI-compatible coding-agent backend (tool calling, agent message schemas, <code>/v1/completions</code> FIM) and an autonomous CLI coding tool (<code>mini-infer code</code>) with multi-language repomap and live RTX 3050 verification.</p>
+<p><strong>Architecture:</strong> Extract OpenAI tool/message serialization and Hermes <code>&lt;tool_call&gt;</code> parsing into <code>mini_infer.tool_protocol</code>, upgrade <code>server.py</code> (<code>/v1/chat/completions</code> + <code>/v1/completions</code>), extend <code>repomap.py</code> with lightweight signatures for TS/JS/Rust/Go/C++, build a workspace-confined tool executor (<code>mini_infer.coding_tools</code>) and multi-step CLI agent (<code>mini_infer.coding_agent</code> + <code>cli.py code</code>), and validate end-to-end on <code>Qwen/Qwen2.5-Coder-1.5B-Instruct</code> / <code>3B</code> (RTX 3050 6 GB) via <code>scripts/eval_coding_agent.py</code>.</p>
+<p><strong>Tech Stack:</strong> Python 3.12, PyTorch 2.6, FastAPI, Pydantic v2, Typer, Rich, OpenAI Python SDK (client compat check), Pytest, Ruff.</p>
+<p><strong>Spec / Decisions Locked:</strong>
+- Scope: Both OpenAI agent backend (<code>serve</code>) and built-in CLI coding agent (<code>code</code>).
+- Hardware / Model Validation Bar: Validate live on RTX 3050 6 GB using <code>Qwen/Qwen2.5-Coder-1.5B-Instruct</code> and <code>Qwen/Qwen2.5-Coder-3B-Instruct</code> (bf16 fits 6 GB).
+- Codebase Indexing &amp; Safety: Multi-language repomap (Python AST + lightweight TS/JS/Rust/Go/C++) and diff-preview confirmation before writes/shell execution (<code>--yes</code> override).</p>
+<h2 id="global-constraints">Global Constraints<a class="headerlink" href="#global-constraints" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Pure PyTorch</strong>: Zero C++/CMake compilation steps required.</li>
+<li><strong>Backward Compatibility</strong>: All 84 existing tests in <code>tests/</code> must continue to pass without weakening assertions.</li>
+<li><strong>Fail Loudly Instead of Silent Ignore</strong>: Unsupported <code>response_format</code> types or <code>tool_choice</code> targets return HTTP <code>400</code>, never silent <code>200</code> no-ops.</li>
+<li><strong>Workspace Confinement</strong>: <code>coding_tools</code> must reject reads, writes, edits, or searches escaping the project root (<code>PermissionError</code> / structured tool error).</li>
+<li><strong>Honest Documentation</strong>: Every claim and number in <code>README.md</code> and <code>docs/</code> must come directly from measured local runs on verified code.</li>
+</ul>
+<h2 id="review-focus">Review Focus<a class="headerlink" href="#review-focus" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong>Null &amp; multi-part message content (<code>content: None</code> / <code>list[dict]</code>)</strong>: Standard OpenAI agent payloads send assistant messages with <code>content: None</code> + <code>tool_calls</code>, or user messages with <code>[{"type": "text", "text": "..."}]</code>. Must parse with HTTP <code>200</code>, never <code>422</code>.</li>
+<li><strong>Malformed <code>&lt;tool_call&gt;</code> output from small models (1.5B/3B)</strong>: Invalid JSON inside <code>&lt;tool_call&gt;...&lt;/tool_call&gt;</code> or unclosed tags in streaming/non-streaming mode must fall back cleanly to assistant text without crashing the SSE stream.</li>
+<li><strong>Stream/OOM resilience under shared <code>_EngineRunner</code></strong>: Single-request <code>MemoryError</code> or mid-stream preemption must fail/finish only that sequence (<code>seq.error</code>) instead of poisoning <code>_EngineRunner</code> for all concurrent requests or re-emitting duplicate tokens from token 0.</li>
+<li><strong>Path traversal &amp; non-unique edits</strong>: <code>edit_file("../secret.txt", ...)</code> or non-unique search blocks must fail safely before touching disk.</li>
+<li><strong>Non-Python &amp; binary files in <code>repomap</code></strong>: <code>build_repo_map</code> must ignore binary/unreadable files, label fenced blocks by actual file language, and strictly respect <code>max_tokens</code>.</li>
+</ol>
+<hr />
+<h3 id="task-1-openai-agent-schemas-hermes-tool-call-protocol">Task 1: OpenAI Agent Schemas &amp; Hermes Tool-Call Protocol<a class="headerlink" href="#task-1-openai-agent-schemas-hermes-tool-call-protocol" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>src/mini_infer/tool_protocol.py</code>
+- Modify: <code>src/mini_infer/server.py</code>
+- Test: <code>tests/test_tool_protocol.py</code>
+- Test: <code>tests/test_server_endpoints.py</code></p>
+<p><strong>Interfaces:</strong>
+- Produces in <code>src/mini_infer/tool_protocol.py</code>:
+  - <code>normalize_message_content(content: str | list[dict[str, Any]] | None) -&gt; str</code>
+  - <code>format_qwen_agent_chat(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, tool_choice: str | dict[str, Any] | None = None) -&gt; str</code>
+  - <code>parse_tool_calls(text: str) -&gt; tuple[str | None, list[dict[str, Any]]]</code>
+  - <code>validate_agent_request_options(tools: list[dict[str, Any]] | None, tool_choice: str | dict[str, Any] | None, response_format: dict[str, Any] | None) -&gt; None</code> (raises <code>ValueError</code> on unsupported <code>response_format</code> or non-existent <code>tool_choice</code> function)</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests for message normalization, Qwen Hermes formatting, and tool-call parsing</strong></li>
+</ul>
+<p>Create <code>tests/test_tool_protocol.py</code> asserting:
+- <code>normalize_message_content(None) == ""</code> and <code>normalize_message_content([{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]) == "ab"</code>.
+- <code>format_qwen_agent_chat</code> includes <code>&lt;tools&gt;...&lt;/tools&gt;</code> JSON schemas when <code>tools</code> is passed, serializes assistant <code>tool_calls</code> as <code>&lt;tool_call&gt;{"name": ..., "arguments": ...}&lt;/tool_call&gt;</code>, and serializes <code>role="tool"</code> as <code>&lt;|im_start|&gt;user\n&lt;tool_response&gt;...&lt;/tool_response&gt;&lt;|im_end|&gt;</code>.
+- <code>parse_tool_calls('&lt;tool_call&gt;\n{"name": "read_file", "arguments": {"path": "a.py"}}\n&lt;/tool_call&gt;')</code> returns <code>(None, [{"id": ..., "type": "function", "function": {"name": "read_file", "arguments": '{"path": "a.py"}'}}])</code>.
+- <code>parse_tool_calls('&lt;tool_call&gt;{bad json&lt;/tool_call&gt;')</code> falls back to <code>(raw_text, [])</code> without raising.</p>
+<p>Create server tests in <code>tests/test_server_endpoints.py</code> asserting:
+- <code>POST /v1/chat/completions</code> accepts <code>tools</code>, <code>content: None</code> + <code>tool_calls</code>, multi-part content arrays, returns <code>finish_reason == "tool_calls"</code> + <code>choices[0].message.tool_calls</code> (non-streaming) and <code>delta.tool_calls</code> (SSE streaming), and returns HTTP <code>400</code> for unsupported <code>response_format={"type": "json_schema"}</code>.</p>
+<ul>
+<li>[ ] <strong>Step 2: Run tests to verify they fail</strong></li>
+</ul>
+<p>Run: <code>uv run pytest tests/test_tool_protocol.py tests/test_server_endpoints.py -v</code>
+Expected: FAIL (<code>ModuleNotFoundError: No module named 'mini_infer.tool_protocol'</code>).</p>
+<ul>
+<li>[ ] <strong>Step 3: Implement <code>src/mini_infer/tool_protocol.py</code> and integrate into <code>src/mini_infer/server.py</code></strong></li>
+</ul>
+<p>Implement <code>tool_protocol.py</code> with Qwen2.5 Hermes prompt/response rules and update <code>ChatMessage</code> + <code>ChatCompletionRequest</code> in <code>server.py</code>:
+- <code>ChatMessage</code>: <code>role: str</code>, <code>content: str | list[dict[str, Any]] | None = None</code>, <code>tool_calls: list[dict[str, Any]] | None = None</code>, <code>tool_call_id: str | None = None</code>, <code>name: str | None = None</code>.
+- <code>ChatCompletionRequest</code>: add <code>tools</code>, <code>tool_choice</code>, <code>response_format</code>, and raise default <code>max_tokens: int = 1024</code>.
+- Stream buffer holds potential partial <code>&lt;tool_call&gt;</code> prefixes when <code>tools</code> are supplied so broken tags aren't leaked into <code>delta.content</code>, emitting structured <code>delta.tool_calls</code> chunks and <code>finish_reason="tool_calls"</code>.</p>
+<ul>
+<li>[ ] <strong>Step 4: Run tests to verify pass</strong></li>
+</ul>
+<p>Run: <code>uv run pytest tests/test_tool_protocol.py tests/test_server_endpoints.py -v</code>
+Expected: PASS.</p>
+<ul>
+<li>[ ] <strong>Step 5: Commit Task 1</strong></li>
+</ul>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>git<span class="w"> </span>add<span class="w"> </span>src/mini_infer/tool_protocol.py<span class="w"> </span>src/mini_infer/server.py<span class="w"> </span>tests/test_tool_protocol.py<span class="w"> </span>tests/test_server_endpoints.py
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>git<span class="w"> </span>commit<span class="w"> </span>-m<span class="w"> </span><span class="s2">"feat(server): support OpenAI tool schemas, agent messages, and Hermes tool_calls"</span>
+</code></pre></div>
+<hr />
+<h3 id="task-2-v1completions-fim-autocomplete-request-scoped-errorpreemption-handling">Task 2: <code>/v1/completions</code> (FIM Autocomplete) &amp; Request-Scoped Error/Preemption Handling<a class="headerlink" href="#task-2-v1completions-fim-autocomplete-request-scoped-errorpreemption-handling" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Modify: <code>src/mini_infer/server.py</code>
+- Modify: <code>src/mini_infer/scheduler/continuous.py</code>
+- Modify: <code>src/mini_infer/engine.py</code>
+- Test: <code>tests/test_server_endpoints.py</code>
+- Test: <code>tests/test_scheduler.py</code></p>
+<p><strong>Interfaces:</strong>
+- Produces in <code>src/mini_infer/scheduler/continuous.py</code>:
+  - <code>Sequence.error: str | None = None</code>
+  - <code>Sequence.was_preempted: bool = False</code>
+- Produces in <code>src/mini_infer/server.py</code>:
+  - <code>CompletionRequest(BaseModel)</code> with <code>model</code>, <code>prompt: str | list[str]</code>, <code>suffix: str | None = None</code>, <code>max_tokens: int = 256</code>, <code>temperature: float = 0.0</code>, <code>top_p: float = 1.0</code>, <code>stream: bool = False</code>, <code>stop: str | list[str] | None = None</code>, <code>seed: int | None = None</code>
+  - <code>POST /v1/completions</code> formatting Qwen FIM tokens (<code>&lt;|fim_prefix|&gt;{prompt}&lt;|fim_suffix|&gt;{suffix}&lt;|fim_middle|&gt;</code>) when <code>suffix</code> is given.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests for <code>/v1/completions</code>, FIM <code>suffix</code>, and request-scoped <code>seq.error</code></strong></li>
+</ul>
+<p>Add tests in <code>tests/test_server_endpoints.py</code> and <code>tests/test_scheduler.py</code>:
+- <code>test_completions_and_fim_suffix</code>: asserts <code>POST /v1/completions</code> (non-streaming and <code>stream=True</code>) returns OpenAI <code>"text_completion"</code> / <code>"choices[0].text"</code> and constructs <code>&lt;|fim_prefix|&gt;...&lt;|fim_suffix|&gt;...&lt;|fim_middle|&gt;</code> when <code>suffix</code> is supplied.
+- <code>test_single_request_memory_error_does_not_poison_runner</code>: asserts a request raising <code>MemoryError</code> returns HTTP <code>500</code>/<code>507</code> for that request while a subsequent valid request on the same <code>_EngineRunner</code> succeeds with <code>200</code>.
+- <code>test_preemption_after_output_sets_was_preempted</code>: asserts <code>scheduler.preempt(seq)</code> marks <code>seq.was_preempted = True</code> if <code>seq.output_token_ids</code> was non-empty so SSE streams terminate with error/finish rather than re-emitting duplicate tokens from token 0.</p>
+<ul>
+<li>[ ] <strong>Step 2: Run tests to verify failure</strong></li>
+</ul>
+<p>Run: <code>uv run pytest tests/test_server_endpoints.py tests/test_scheduler.py -v</code>
+Expected: FAIL (<code>404 Not Found</code> on <code>/v1/completions</code>, missing attributes).</p>
+<ul>
+<li>[ ] <strong>Step 3: Implement <code>/v1/completions</code>, Qwen FIM prompt builder, and scoped error/preemption guards</strong></li>
+</ul>
+<p>Update <code>continuous.py</code> (<code>Sequence.error</code>, <code>Sequence.was_preempted</code>), <code>engine.py</code> (catch <code>MemoryError</code> or fail only overflowing sequence when safe, keeping <code>_EngineRunner</code> alive), and add <code>@app.post("/v1/completions")</code> in <code>server.py</code> sharing a helper with <code>/v1/chat/completions</code> for stop-string / SSE streaming logic.</p>
+<ul>
+<li>[ ] <strong>Step 4: Run tests to verify pass</strong></li>
+</ul>
+<p>Run: <code>uv run pytest tests/test_server_endpoints.py tests/test_scheduler.py -v</code>
+Expected: PASS.</p>
+<ul>
+<li>[ ] <strong>Step 5: Commit Task 2</strong></li>
+</ul>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>git<span class="w"> </span>add<span class="w"> </span>src/mini_infer/server.py<span class="w"> </span>src/mini_infer/scheduler/continuous.py<span class="w"> </span>src/mini_infer/engine.py<span class="w"> </span>tests/test_server_endpoints.py<span class="w"> </span>tests/test_scheduler.py
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>git<span class="w"> </span>commit<span class="w"> </span>-m<span class="w"> </span><span class="s2">"feat(server): add /v1/completions FIM endpoint and isolate sequence OOM/preemption errors"</span>
+</code></pre></div>
+<hr />
+<h3 id="task-3-multi-language-repository-map-repomappy">Task 3: Multi-Language Repository Map (<code>repomap.py</code>)<a class="headerlink" href="#task-3-multi-language-repository-map-repomappy" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Modify: <code>src/mini_infer/repomap.py</code>
+- Modify: <code>src/mini_infer/cli.py</code> (add optional <code>--ext</code> override to <code>repomap</code>, default multi-language)
+- Test: <code>tests/test_repomap.py</code></p>
+<p><strong>Interfaces:</strong>
+- Produces in <code>src/mini_infer/repomap.py</code>:
+  - <code>DEFAULT_CODE_EXTENSIONS: tuple[str, ...]</code> (<code>".py"</code>, <code>".ts"</code>, <code>".tsx"</code>, <code>".js"</code>, <code>".jsx"</code>, <code>".rs"</code>, <code>".go"</code>, <code>".c"</code>, <code>".cpp"</code>, <code>".h"</code>, <code>".hpp"</code>)
+  - <code>extract_file_skeleton(file_path: Path | str, include_docstrings: bool = True, include_private: bool = False) -&gt; str</code> (retains Python <code>ast</code> path for <code>.py</code>, dispatches by suffix table for other supported extensions)
+  - <code>build_repo_map(root_dir: str | Path = ".", max_tokens: int = 1500, file_extensions: tuple[str, ...] = DEFAULT_CODE_EXTENSIONS, include_docstrings: bool = True, include_private: bool = False) -&gt; str</code></p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests for TS/JS, Rust, Go signatures, binary skipping, and language-tagged code fences</strong></li>
+</ul>
+<p>Extend <code>tests/test_repomap.py</code>:
+- <code>test_extract_multilang_skeletons</code>: creates <code>.ts</code>, <code>.rs</code>, <code>.go</code>, <code>.cpp</code> temp files and asserts exported/public classes, structs, traits, and function signatures are extracted while function bodies are omitted.
+- <code>test_build_repo_map_fences_and_binary_skip</code>: verifies output uses <code>```ts</code>, <code>```rust</code>, <code>```go</code> fences, skips NUL-byte binary files, and still respects <code>estimate_tokens(out) &lt;= max_tokens</code>.</p>
+<ul>
+<li>[ ] <strong>Step 2: Run tests to verify failure</strong></li>
+</ul>
+<p>Run: <code>uv run pytest tests/test_repomap.py -v</code>
+Expected: FAIL (<code>.ts</code>/<code>.rs</code>/<code>.go</code> ignored when default extensions are <code>.py</code>-only).</p>
+<ul>
+<li>[ ] <strong>Step 3: Implement language signature extractor table &amp; fence mapping in <code>src/mini_infer/repomap.py</code></strong></li>
+</ul>
+<p>Keep <code>_extract_python_skeleton</code> unchanged for <code>.py</code>, add a data-driven regex signature table for <code>.ts</code>/<code>.tsx</code>/<code>.js</code>/<code>.jsx</code>, <code>.rs</code>, <code>.go</code>, <code>.c</code>/<code>.cpp</code>/<code>.h</code>/<code>.hpp</code>, detect NUL bytes to skip binary files, and tag each file's Markdown fence using a suffix-to-language map.</p>
+<ul>
+<li>[ ] <strong>Step 4: Run tests to verify pass</strong></li>
+</ul>
+<p>Run: <code>uv run pytest tests/test_repomap.py -v</code>
+Expected: PASS (both existing Python AST tests and new multi-language tests).</p>
+<ul>
+<li>[ ] <strong>Step 5: Commit Task 3</strong></li>
+</ul>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>git<span class="w"> </span>add<span class="w"> </span>src/mini_infer/repomap.py<span class="w"> </span>src/mini_infer/cli.py<span class="w"> </span>tests/test_repomap.py
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>git<span class="w"> </span>commit<span class="w"> </span>-m<span class="w"> </span><span class="s2">"feat(repomap): add multi-language skeleton extraction for TS/JS, Rust, Go, and C/C++"</span>
+</code></pre></div>
+<hr />
+<h3 id="task-4-workspace-confined-coding-tools-mini_infercoding_tools">Task 4: Workspace-Confined Coding Tools (<code>mini_infer.coding_tools</code>)<a class="headerlink" href="#task-4-workspace-confined-coding-tools-mini_infercoding_tools" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>src/mini_infer/coding_tools.py</code>
+- Test: <code>tests/test_coding_tools.py</code></p>
+<p><strong>Interfaces:</strong>
+- Produces in <code>src/mini_infer/coding_tools.py</code>:
+  - <code>CODING_TOOLS: list[dict[str, Any]]</code> (OpenAI function-calling schemas for <code>list_files</code>, <code>read_file</code>, <code>search_files</code>, <code>edit_file</code>, <code>write_file</code>, <code>run_command</code>)
+  - <code>WorkspaceToolRunner(root_dir: str | Path, confirm_fn: Callable[[str, str], bool] | None = None, command_timeout: int = 30)</code>
+  - <code>WorkspaceToolRunner.execute(name: str, arguments: dict[str, Any]) -&gt; str</code></p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests for all 6 tools, path confinement, unique search-replace, and confirmation gating</strong></li>
+</ul>
+<p>Create <code>tests/test_coding_tools.py</code> asserting:
+- <code>list_files</code> / <code>read_file</code> / <code>search_files</code> list, line-slice, and regex-search inside <code>tmp_path</code> while ignoring <code>.git</code>/<code>.venv</code>.
+- <code>read_file({"path": "../outside.txt"})</code> and <code>write_file({"path": "/tmp/escape.py", "content": "x"})</code> raise or return <code>Error: ... outside workspace</code>.
+- <code>edit_file</code> fails cleanly when <code>search</code> appears <code>0</code> times or <code>&gt;1</code> times, and applies exact unique replacement when <code>confirm_fn</code> returns <code>True</code> (and leaves file untouched when <code>confirm_fn</code> returns <code>False</code>).
+- <code>run_command</code> executes inside <code>root_dir</code> when confirmed, returns exit code + stdout/stderr, and aborts without execution when declined.</p>
+<ul>
+<li>[ ] <strong>Step 2: Run tests to verify failure</strong></li>
+</ul>
+<p>Run: <code>uv run pytest tests/test_coding_tools.py -v</code>
+Expected: FAIL (<code>ModuleNotFoundError: No module named 'mini_infer.coding_tools'</code>).</p>
+<ul>
+<li>[ ] <strong>Step 3: Implement <code>src/mini_infer/coding_tools.py</code></strong></li>
+</ul>
+<p>Use a single <code>_resolve_path(rel_path: str) -&gt; Path</code> guard checking <code>.resolve().is_relative_to(self.root)</code> on every file tool, <code>difflib.unified_diff</code> previews passed to <code>confirm_fn(action_title, preview)</code>, and <code>subprocess.run(..., cwd=self.root, capture_output=True, text=True, timeout=self.command_timeout)</code> with truncated output for <code>run_command</code>.</p>
+<ul>
+<li>[ ] <strong>Step 4: Run tests to verify pass</strong></li>
+</ul>
+<p>Run: <code>uv run pytest tests/test_coding_tools.py -v</code>
+Expected: PASS.</p>
+<ul>
+<li>[ ] <strong>Step 5: Commit Task 4</strong></li>
+</ul>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>git<span class="w"> </span>add<span class="w"> </span>src/mini_infer/coding_tools.py<span class="w"> </span>tests/test_coding_tools.py
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>git<span class="w"> </span>commit<span class="w"> </span>-m<span class="w"> </span><span class="s2">"feat(coding): add workspace-confined tool schemas, diff preview, and execution runner"</span>
+</code></pre></div>
+<hr />
+<h3 id="task-5-built-in-cli-coding-agent-mini_infercoding_agent-mini-infer-code">Task 5: Built-in CLI Coding Agent (<code>mini_infer.coding_agent</code> &amp; <code>mini-infer code</code>)<a class="headerlink" href="#task-5-built-in-cli-coding-agent-mini_infercoding_agent-mini-infer-code" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>src/mini_infer/coding_agent.py</code>
+- Modify: <code>src/mini_infer/cli.py</code> (register <code>code</code> command)
+- Test: <code>tests/test_coding_agent.py</code></p>
+<p><strong>Interfaces:</strong>
+- Consumes: <code>tool_protocol.format_qwen_agent_chat</code>, <code>tool_protocol.parse_tool_calls</code>, <code>coding_tools.CODING_TOOLS</code>, <code>coding_tools.WorkspaceToolRunner</code>, <code>repomap.build_repo_map</code>, <code>memory.MemoryEngine</code>.
+- Produces in <code>src/mini_infer/coding_agent.py</code>:
+  - <code>AgentTurnResult</code> dataclass (<code>steps: int</code>, <code>tool_calls_made: int</code>, <code>final_text: str</code>, <code>hit_max_steps: bool</code>)
+  - <code>CodingAgent(engine, tokenizer, workspace: Path, memory_engine=None, max_steps: int = 8, max_tokens: int = 1024, auto_approve: bool = False, confirm_fn=None)</code>
+  - <code>CodingAgent.run_task(task: str, stream_cb: Callable[[str], None] | None = None) -&gt; AgentTurnResult</code></p>
+<ul>
+<li>[ ] <strong>Step 1: Write failing tests for multi-step agent loop, prefix-friendly message layout, and <code>cli.py code --help</code></strong></li>
+</ul>
+<p>Create <code>tests/test_coding_agent.py</code> using a scripted fake engine + tokenizer:
+- <code>test_agent_executes_tool_call_and_finishes</code>: Turn 1 emits <code>&lt;tool_call&gt;</code> calling <code>edit_file</code> on a temp workspace file, executes it via <code>WorkspaceToolRunner</code>, appends <code>role="tool"</code> observation, Turn 2 emits plain explanation without tool calls -&gt; verifies file was edited on disk and <code>AgentTurnResult(steps=2, tool_calls_made=1, hit_max_steps=False)</code>.
+- <code>test_agent_respects_max_steps_bound</code>: scripted model always emits <code>&lt;tool_call&gt;</code> -&gt; agent stops at <code>max_steps=3</code> with <code>hit_max_steps=True</code>.
+- <code>test_agent_system_prompt_keeps_static_prefix_first</code>: asserts static instructions + <code>repo_map</code> stay in <code>messages[0]["content"]</code> ahead of per-turn dynamic memory context so prefix cache blocks remain aligned.
+- <code>test_cli_code_command_registered</code>: Typer <code>CliRunner().invoke(app, ["code", "--help"])</code> exits <code>0</code> with <code>--yes</code>, <code>--max-steps</code>, <code>--model</code>, <code>--kv-cache-dtype</code>.</p>
+<ul>
+<li>[ ] <strong>Step 2: Run tests to verify failure</strong></li>
+</ul>
+<p>Run: <code>uv run pytest tests/test_coding_agent.py -v</code>
+Expected: FAIL (<code>ModuleNotFoundError: No module named 'mini_infer.coding_agent'</code>).</p>
+<ul>
+<li>[ ] <strong>Step 3: Implement <code>src/mini_infer/coding_agent.py</code> and add <code>@app.command() def code(...)</code> to <code>src/mini_infer/cli.py</code></strong></li>
+</ul>
+<p>Keep <code>CodingAgent</code> single-purpose: drives <code>InferenceEngine</code> generation steps, delegates tool parsing to <code>tool_protocol.parse_tool_calls</code>, executes via <code>WorkspaceToolRunner</code>, tracks messages cleanly, and renders Rich diff previews for CLI confirmation when <code>not auto_approve</code>.</p>
+<ul>
+<li>[ ] <strong>Step 4: Run full unit suite and lint checks</strong></li>
+</ul>
+<p>Run: <code>uv run pytest -q &amp;&amp; uv run ruff check src tests</code>
+Expected: All existing 84 + new unit tests pass, <code>ruff check</code> passes.</p>
+<ul>
+<li>[ ] <strong>Step 5: Commit Task 5</strong></li>
+</ul>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>git<span class="w"> </span>add<span class="w"> </span>src/mini_infer/coding_agent.py<span class="w"> </span>src/mini_infer/cli.py<span class="w"> </span>tests/test_coding_agent.py
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>git<span class="w"> </span>commit<span class="w"> </span>-m<span class="w"> </span><span class="s2">"feat(cli): add autonomous mini-infer code agent command with diff confirmation"</span>
+</code></pre></div>
+<hr />
+<h3 id="task-6-live-rtx-3050-coding-tool-openai-agent-eval-harness">Task 6: Live RTX 3050 Coding-Tool &amp; OpenAI Agent Eval Harness<a class="headerlink" href="#task-6-live-rtx-3050-coding-tool-openai-agent-eval-harness" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Create: <code>scripts/eval_coding_agent.py</code>
+- Output Artifact (local report): <code>benchmarks/coding_agent_eval.json</code> (gitignored or committed summary in <code>docs/benchmarks.md</code>)</p>
+<p><strong>Interfaces:</strong>
+- Measures 3 live verification gates against <code>Qwen/Qwen2.5-Coder-1.5B-Instruct</code> (and <code>3B</code> if VRAM/time allows with <code>--model</code>):
+  1. <strong>OpenAI SDK Tool-Calling Protocol Check</strong> against live <code>mini-infer serve</code> (<code>tools=[...]</code> -&gt; parses <code>message.tool_calls</code> -&gt; executes function -&gt; returns <code>role="tool"</code> + <code>content: None</code> -&gt; gets final answer).
+  2. <strong>FIM Autocomplete Check</strong> against live <code>POST /v1/completions</code> (<code>prompt</code> + <code>suffix</code> -&gt; valid Python body completion).
+  3. <strong>End-to-End Repo Edit Check (<code>CodingAgent</code>)</strong>: 3 self-contained Python/TS fixture tasks in isolated temp dirs (<code>add/fix function</code>, <code>fix failing pytest</code>, <code>create module + test</code>) verified automatically by <code>pytest</code> inside each temp workspace, recording schema-valid tool-call rate, test pass rate (<code>passed/total</code>), avg TTFT, decode tok/s, and peak VRAM MB.</p>
+<ul>
+<li>[ ] <strong>Step 1: Write <code>scripts/eval_coding_agent.py</code></strong></li>
+</ul>
+<p>Implement CLI arguments <code>--model</code> (default <code>Qwen/Qwen2.5-Coder-1.5B-Instruct</code>), <code>--kv-cache-dtype</code> (default <code>int8</code>), <code>--output</code> (<code>benchmarks/coding_agent_eval.json</code>), clean GPU telemetry via NVML/PyTorch <code>max_memory_allocated()</code>, and automated <code>pytest</code> assertions on each temp workspace.</p>
+<ul>
+<li>[ ] <strong>Step 2: Run live evaluation on RTX 3050</strong></li>
+</ul>
+<p>Run: <code>uv run python scripts/eval_coding_agent.py --model Qwen/Qwen2.5-Coder-1.5B-Instruct --kv-cache-dtype int8</code>
+and (if 3B downloads cleanly within 6 GB bf16/int8 KV):
+<code>uv run python scripts/eval_coding_agent.py --model Qwen/Qwen2.5-Coder-3B-Instruct --kv-cache-dtype int4</code>
+Record observed pass/fail rates, malformed tool calls, TTFT, tok/s, and peak VRAM honestly — including failures if <code>1.5B</code> struggles on any task.</p>
+<ul>
+<li>[ ] <strong>Step 3: Commit eval script</strong></li>
+</ul>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>git<span class="w"> </span>add<span class="w"> </span>scripts/eval_coding_agent.py
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>git<span class="w"> </span>commit<span class="w"> </span>-m<span class="w"> </span><span class="s2">"bench(coding): add live OpenAI tool-call, FIM, and repo-edit coding agent eval"</span>
+</code></pre></div>
+<hr />
+<h3 id="task-7-reconcile-documentation-with-verified-behavior-measured-results">Task 7: Reconcile Documentation with Verified Behavior &amp; Measured Results<a class="headerlink" href="#task-7-reconcile-documentation-with-verified-behavior-measured-results" title="Permanent link">&para;</a></h3>
+<p><strong>Files:</strong>
+- Modify: <code>README.md</code>
+- Modify: <code>docs/guides/coding-projects.md</code>
+- Modify: <code>docs/guides/ide-setup.md</code>
+- Modify: <code>docs/benchmarks.md</code></p>
+<ul>
+<li>[ ] <strong>Step 1: Update README and guides</strong></li>
+</ul>
+<p>Update <code>README.md</code>, <code>docs/guides/coding-projects.md</code>, <code>docs/guides/ide-setup.md</code>, and <code>docs/benchmarks.md</code>:
+- Document <code>mini-infer code</code>, <code>/v1/completions</code> FIM, OpenAI <code>tools</code>/<code>tool_calls</code> support, and multi-language <code>repomap</code>.
+- Replace stale <code>70×</code> / <code>31.4×</code> / <code>&lt;15 ms</code> prefix-cache numbers in <code>coding-projects.md</code> and <code>benchmarks.md</code> with the corrected warmed-up numbers (<code>2.2×</code> at ~935 tok, <code>7.0×</code> at ~3,040 tok).
+- Add the exact measured results from Task 6 (<code>eval_coding_agent.py</code> on RTX 3050, hardware, model size, sample size, and candid failure cases/speed trade-offs vs <code>llama.cpp</code>).</p>
+<ul>
+<li>[ ] <strong>Step 2: Run full quality &amp; docs gates</strong></li>
+</ul>
+<p>Run: <code>uv run pytest -q &amp;&amp; uv run ruff check src tests scripts &amp;&amp; uv run ruff format --check src tests scripts &amp;&amp; uv run mkdocs build --strict</code>
+Expected: <code>0</code> errors across all four gates.</p>
+<ul>
+<li>[ ] <strong>Step 3: Commit Task 7</strong></li>
+</ul>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>git<span class="w"> </span>add<span class="w"> </span>README.md<span class="w"> </span>docs/guides/coding-projects.md<span class="w"> </span>docs/guides/ide-setup.md<span class="w"> </span>docs/benchmarks.md
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>git<span class="w"> </span>commit<span class="w"> </span>-m<span class="w"> </span><span class="s2">"docs: document mini-infer code agent, FIM/tools endpoints, and measured coding evals"</span>
+</code></pre></div>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["content.code.copy", "navigation.sections", "navigation.top", "navigation.tabs", "search.highlight", "search.share"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="https://polyfill.io/v3/polyfill.min.js?features=es6"></script>
+      
+        <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+      
+    
+  </body>
+</html>
